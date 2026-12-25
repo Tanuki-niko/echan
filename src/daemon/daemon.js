@@ -13,6 +13,7 @@ import { bubbleLines, showLines, toolHook } from './avatar.js';
 import { toHookInput } from './events.js';
 import { createRunner } from './runner.js';
 import { displayLine, sayLine } from '../voice/say.js';
+import { bilingualJob, subLine } from '../voice/bilingual.js';
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -124,7 +125,7 @@ export function createDaemon(deps) {
 
   /**
    * @typedef {{ kind: 'speak', job: Job, config: VoiceConfig, toApp: boolean }
-   *   | { kind: 'approval', line: string, harness: string, switches: ReturnType<DaemonDeps['loadSwitches']> }
+   *   | { kind: 'approval', line: string, sub?: string, harness: string, switches: ReturnType<DaemonDeps['loadSwitches']> }
    *   | { kind: 'bubble', reply: string, clean?: boolean, harness: string, config: VoiceConfig, progress?: boolean }} Task
    * @typedef {import('./runner.js').RunContext<Task>} RunContext
    */
@@ -144,7 +145,11 @@ export function createDaemon(deps) {
       },
       onLine: (input) =>
         sink.line?.(
-          Array.isArray(job.tags) ? displayLine(input, job.tags[0] ?? null) : input,
+          Array.isArray(job.subs)
+            ? subLine(job, input, (t) => displayLine(t))
+            : Array.isArray(job.tags)
+              ? displayLine(input, job.tags[0] ?? null)
+              : input,
           job.cue
         ),
       isAlive: job.tags ? ctx.isAlive : () => ctx.isAlive() && automatic(),
@@ -171,7 +176,7 @@ export function createDaemon(deps) {
   }
 
   /** @param {Extract<Task, {kind:'approval'}>} task @param {RunContext} ctx */
-  async function announce({ line, harness, switches }, ctx) {
+  async function announce({ line, sub, harness, switches }, ctx) {
     // Wait inside the cancellable job so the event queue can still accept newer replies.
     let toApp = false;
     if (switches.avatar) {
@@ -186,7 +191,7 @@ export function createDaemon(deps) {
         if (!ctx.isAlive() || !automatic()) return;
         if (deps.loadSwitches().voice) {
           log(`${harness} approval: speaking`);
-          if (await play({ requests: [line], harness }, config, toApp, ctx)) return;
+          if (await play({ requests: [line], harness, ...(sub && { subs: [sub] }) }, config, toApp, ctx)) return;
         }
       } else {
         log(`${harness} approval: engine down`);
@@ -196,7 +201,7 @@ export function createDaemon(deps) {
       const current = deps.loadSwitches();
       if (current.control || !current.avatar || current.bubble === false) return;
       log(`${harness} approval: dialogue box`);
-      await showLines([{ text: line, tag: null }], { send: deps.app.send, isAlive: ctx.isAlive });
+      await showLines([{ text: sub ?? line, tag: null }], { send: deps.app.send, isAlive: ctx.isAlive });
     }
   }
 
@@ -296,7 +301,11 @@ export function createDaemon(deps) {
       const harness = input.harness ?? 'claude';
       void runner.start({
         kind: 'approval',
-        line: approvalLine(input.raw, harness, switches.voice ? undefined : /** @type {any} */ (deps.loadVoiceConfig()).textLanguage),
+        line: approvalLine(input.raw, harness),
+        sub: (() => {
+          const lang = /** @type {any} */ (deps.loadVoiceConfig()).textLanguage;
+          return lang ? approvalLine(input.raw, harness, lang) : undefined;
+        })(),
         harness,
         switches,
       });
@@ -397,6 +406,28 @@ export function createDaemon(deps) {
     }
 
     let reason = 'voice off';
+    if (switches.voice && /** @type {any} */ (effectiveConfig).textLanguage && effectiveConfig.style) {
+      const reply = replyOf(input);
+      if (reply && (await replyEngine(effectiveConfig.port))) {
+        const redacted = redactSecrets(reply);
+        const job = await bilingualJob(redacted, effectiveConfig, {
+          harness: input.harness ?? 'claude',
+          log,
+          clean: redacted === reply,
+        });
+        if (queuedApprovals) return;
+        if (job) {
+          start({
+            kind: 'speak',
+            job: { ...job, harness: input.harness ?? 'claude' },
+            config: effectiveConfig,
+            toApp,
+          });
+          log(`${input.harness} ${input.event}: speaking (bilingual)`);
+          return;
+        }
+      }
+    }
     if (switches.voice) {
       const result = await handleStop(input, effectiveConfig, {
         up: replyEngine,
