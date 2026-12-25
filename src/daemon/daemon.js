@@ -14,6 +14,18 @@ import { toHookInput } from './events.js';
 import { createRunner } from './runner.js';
 import { displayLine, sayLine } from '../voice/say.js';
 import { bilingualJob, subLine } from '../voice/bilingual.js';
+import nodePath from 'node:path';
+import nodeOs from 'node:os';
+
+/** pt-br patch: the session's folder name, shown before her lines, e.g. 【divebound】. @param {any} input */
+function projectTag(input) {
+  const cwd = input?.raw?.cwd;
+  if (typeof cwd !== 'string' || !cwd) return '';
+  const name = nodePath.resolve(cwd) === nodeOs.homedir() ? 'pessoal' : nodePath.basename(cwd);
+  return name ? `【${name.slice(0, 24)}】` : '';
+}
+/** @param {string} tag @param {string} text */
+const withTag = (tag, text) => (tag && text ? tag + text : text);
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -216,7 +228,8 @@ export function createDaemon(deps) {
           progress: task.progress,
           clean: task.clean === true,
         });
-        await showLines(lines, {
+        const tag = /** @type {any} */ (task).tag ?? '';
+        await showLines(lines.map((l) => ({ ...l, text: withTag(tag, l.text) })), {
           send: deps.app.send,
           isAlive: () => ctx.isAlive() && automatic(),
         });
@@ -304,7 +317,7 @@ export function createDaemon(deps) {
         line: approvalLine(input.raw, harness),
         sub: (() => {
           const lang = /** @type {any} */ (deps.loadVoiceConfig()).textLanguage;
-          return lang ? approvalLine(input.raw, harness, lang) : undefined;
+          return lang ? withTag(projectTag(input), approvalLine(input.raw, harness, lang)) : undefined;
         })(),
         harness,
         switches,
@@ -395,6 +408,7 @@ export function createDaemon(deps) {
       writeState({ lastId: picked.key, lastAt: picked.now });
       start({
         kind: 'bubble',
+        tag: projectTag(input),
         reply: picked.redacted,
         clean: picked.clean,
         harness: input.harness ?? 'claude',
@@ -419,7 +433,7 @@ export function createDaemon(deps) {
         if (job) {
           start({
             kind: 'speak',
-            job: { ...job, harness: input.harness ?? 'claude' },
+            job: { ...job, subs: job.subs.map((t) => withTag(projectTag(input), t)), harness: input.harness ?? 'claude' },
             config: effectiveConfig,
             toApp,
           });
@@ -445,6 +459,7 @@ export function createDaemon(deps) {
     const redacted = redactSecrets(reply);
     start({
       kind: 'bubble',
+      tag: projectTag(input),
       reply: redacted,
       clean: redacted === reply,
       harness: input.harness ?? 'claude',
