@@ -380,6 +380,12 @@ let over = false;
 /** @type {NodeJS.Timeout | undefined} */
 let dragTimer;
 function updateMouse() {
+  // pt-br patch: Linux has no forwarded mouse moves, so a window that ignores the mouse never
+  // learns the cursor is over her. There she takes clicks unless "Always click through" is on.
+  if (process.platform === 'linux') {
+    win?.setIgnoreMouseEvents(store.clickThrough);
+    return;
+  }
   win?.setIgnoreMouseEvents(store.clickThrough || !over, { forward: true });
 }
 ipcMain.on('pointer:over', (event, value) => {
