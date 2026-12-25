@@ -387,7 +387,7 @@ export function promptContext(harness, payload, hookDir, dir, env, on) {
     if (payload.invocationNum !== 0) return null;
   }
   const cliFile = cloneFile(hookDir, dir, 'cli', 'echan.js');
-  const safeCli = cliFile && !/[\r\n\0"`$%]/.test(cliFile) ? `node "${cliFile}"` : 'echan';
+  const safeCli = cliFile && !/[\r\n\0"`$%]/.test(cliFile) ? `"${process.execPath}" "${cliFile}"` : 'echan';
   const text = reminder(motionSet(hookDir, dir, env), safeCli, on);
   return harness === 'agy'
     ? { injectSteps: [{ systemMessage: { systemMessage: text } }] }

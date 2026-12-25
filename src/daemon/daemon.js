@@ -296,7 +296,7 @@ export function createDaemon(deps) {
       const harness = input.harness ?? 'claude';
       void runner.start({
         kind: 'approval',
-        line: approvalLine(input.raw, harness),
+        line: approvalLine(input.raw, harness, switches.voice ? undefined : /** @type {any} */ (deps.loadVoiceConfig()).textLanguage),
         harness,
         switches,
       });

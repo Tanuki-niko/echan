@@ -144,6 +144,7 @@ export function spokenPrompt(
         : `Say this whole reply aloud in one to five short sentences, at most ${maxChars} characters in all, as the speaker says it to the user, in this order: (1) the reply's opening, cut to one short sentence; (2) one or two sentences with the main points of the middle of the reply (what was found, done, or decided) and any question to the user; (3) the reply's closing remark, word for word when it is short (about 40 characters or less), else cut to one short sentence. Keep the reply's first person and tone.`;
   return [
     `You turn a coding assistant's reply into speech. Speaker: ${style.speaker ?? 'the assistant'}`,
+    style.language ? `Write every line in ${style.language}, whatever the reply's language.` : '',
     task,
     'Do not read code, commands, file paths, URLs, or table syntax aloud: say what they mean in a few words. Short names such as Jev or Haiku stay as they are.',
     'One sentence per line, at most 50 characters each, every line starting with one tag from the list. Output only the lines.',

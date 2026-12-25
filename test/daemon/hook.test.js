@@ -629,7 +629,7 @@ describe('prompt reminder', () => {
     // The shipped motion set and this clone's CLI.
     expect(text).toContain(' wink ');
     expect(text).toContain('outfit=default|kareshirt|pop');
-    expect(text).toContain(`node "${realpathSync(path.resolve('cli/echan.js'))}" <command>`);
+    expect(text).toContain(`"${process.execPath}" "${realpathSync(path.resolve('cli/echan.js'))}" <command>`);
   });
 
   it("prefers the model's own motion set", async () => {

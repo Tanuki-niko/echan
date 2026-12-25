@@ -767,17 +767,24 @@ export function scriptRequests(text, chunkChars, scoped, v5 = false, isTag) {
  * @param {{ clean?: boolean }} [options] `clean`: `redactSecrets(text)` already returned `text`
  * @returns {string[]}
  */
+/** pt-br patch: when set (bubble only, voice off), text in any language is kept. */
+let anyLanguage = false;
+/** @param {boolean} on */
+export function setAnyLanguage(on) {
+  anyLanguage = on;
+}
+
 export function toSpeech(text, config, options = {}) {
   if (typeof text !== 'string' || text.trim() === '') return [];
   const prose = stripMarkup(text, options);
   const shareText = text.includes('`')
     ? stripMarkup(text, { ...options, dropInlineCode: true })
     : prose;
-  if (japaneseShare(shareText) < MIN_JAPANESE_SHARE) return [];
+  if (!anyLanguage && japaneseShare(shareText) < MIN_JAPANESE_SHARE) return [];
   const out = [];
   let total = 0;
   for (const request of splitRequests(prose, config.chunkChars, false)) {
-    if (!hasJapanese(request)) continue;
+    if (!anyLanguage && !hasJapanese(request)) continue;
     if (total + request.length > config.maxChars) break;
     out.push(request);
     total += request.length;

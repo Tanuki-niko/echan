@@ -2,7 +2,7 @@
 // one or two short dialogue-box lines with the cue of each line's voice tag. Long replies go
 // through the writer (the same low-tier model call as the spoken rewrite, with a bubble-sized
 // limit); short ones are cut by the rules, with no model call.
-import { toSpeech } from '../voice/speech.js';
+import { setAnyLanguage, toSpeech } from '../voice/speech.js';
 import { spokenParts } from '../voice/spoken.js';
 import { rulesTag } from '../voice/tag.js';
 
@@ -39,7 +39,28 @@ export function toolHook(input) {
  *   `clean`: `redactSecrets(reply)` already returned `reply`
  * @returns {Promise<Line[]>}
  */
+export const LANGUAGES = /** @type {Record<string, string>} */ ({
+  pt: 'Brazilian Portuguese (casual, cheeky; call the user "tio")',
+  en: 'English (casual, cheeky)',
+});
+
 export async function bubbleLines(reply, config, deps) {
+  const language = LANGUAGES[/** @type {any} */ (config).textLanguage];
+  if (!language) return bubbleLinesJa(reply, config, deps);
+  setAnyLanguage(true);
+  try {
+    return await bubbleLinesJa(
+      reply,
+      { ...config, style: config.style && { ...config.style, language } },
+      deps
+    );
+  } finally {
+    setAnyLanguage(false);
+  }
+}
+
+/** @param {string} reply @param {any} config @param {any} deps @returns {Promise<Line[]>} */
+async function bubbleLinesJa(reply, config, deps) {
   const clean = deps.clean === true;
   const requests = toSpeech(
     reply,
