@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fresh } from '../support.js';
 import { voxCommand } from '../../src/voice/vox.js';
 import { PassThrough } from 'node:stream';
@@ -59,7 +59,7 @@ test('Vox finds the latest local build or falls back to PATH', () => {
     path.join(home, 'VoxCPM2-BF16.gguf'),
   ]);
 });
-test('uses an authenticated local Vox server, reuses Sugar and cancels on switch', async () => {
+test('uses an authenticated local Vox server, switches Sugar and Air per line and cancels on switch', async () => {
   const zh = { ...config, language: /** @type {const} */ ('zh') };
   const { child } = stub();
   const fetch = vi.fn(async () => new Response(wavFile(Buffer.alloc(160), 48000)));
@@ -75,7 +75,9 @@ test('uses an authenticated local Vox server, reuses Sugar and cancels on switch
   child.stderr.write('loading model\nlistening on http://localhost:58341\n');
   await expect(first).resolves.toMatchObject({ rate: 48000, pcm: Buffer.alloc(160) });
   child.stdout.write('listening on http://localhost:12345\n');
+  await englishTake(zh, '晚安。', true, undefined, () => true);
   await englishTake(zh, '晚安。', true, 7, () => true);
+  await englishTake(zh, '軟體更新了。', false, undefined, () => true);
   expect(spawn).toHaveBeenCalledTimes(1);
   const calls = /** @type {any[]} */ (fetch.mock.calls);
   expect(calls[0][0]).toBe('http://127.0.0.1:58341/tts');
@@ -87,10 +89,19 @@ test('uses an authenticated local Vox server, reuses Sugar and cancels on switch
   const normal = JSON.parse(calls[0][1].body);
   expect(normal.input).toContain('软体更新了。');
   expect(normal.speaker_ref_b64.length).toBeGreaterThan(1000);
-  expect(JSON.parse(calls[1][1].body)).toMatchObject({
-    input: expect.stringContaining('耳语'),
-    seed: 7,
-  });
+  expect(normal.seed).toBe(42);
+  const air = JSON.parse(calls[1][1].body);
+  expect(air.input).toBe('(whispers with a cute, shy smile)晚安。');
+  expect(air.seed).toBe(13);
+  expect(air.temperature).toBe(0.85);
+  expect(air.speaker_ref_b64 === normal.speaker_ref_b64).toBe(false);
+  const ref = readFileSync(
+    new URL('../../src/voice/voices/echan-zh-air.wav', import.meta.url),
+    'base64'
+  );
+  expect(air.speaker_ref_b64 === ref).toBe(true);
+  expect(JSON.parse(calls[2][1].body)).toEqual({ ...air, seed: 7 });
+  expect(JSON.parse(calls[3][1].body)).toEqual(normal);
   const next = stub();
   const en = englishTake(config, 'Hey.', false, 13, () => true);
   expect(child.kill).toHaveBeenCalledOnce();

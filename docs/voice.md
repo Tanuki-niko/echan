@@ -38,7 +38,7 @@ model change or after one idle minute.
 
 ### Experimental Mandarin
 
-Mandarin uses VoxCPM2 with E-chan's bundled Sugar reference. Traditional and
+Mandarin uses VoxCPM2 with the bundled Sugar and Air references. Traditional and
 Simplified text are both accepted. OpenCC converts Traditional characters
 for synthesis and transcript checks only. The bubble keeps the original script.
 Pronunciation can vary, especially for names and technical terms.
@@ -52,8 +52,9 @@ Pronunciation can vary, especially for names and technical terms.
    Set overrides in the daemon environment before startup.
 3. With voice on, run `node cli/echan.js voice language zh` and
    `node cli/echan.js voice test "你回來啦？我剛泡了兩杯熱茶。"`.
-   A leading `[whisper]` on a manual `say` requests a softer delivery.
-   The result may still sound voiced.
+   In control mode, `node cli/echan.js say --wait "[whisper] 閉上眼睛，好好休息。"`
+   selects Air for that line. `[whispers]` and `[囁き]` work too. Other lines
+   use Sugar. Air can retain a little voicing and background noise.
 
 The worker starts a local server on a random loopback port with a temporary
 API key. The text and reference stay on the machine.

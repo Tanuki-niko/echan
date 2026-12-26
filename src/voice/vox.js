@@ -56,12 +56,13 @@ export function voxCommand() {
 }
 
 const soft = '(甜美轻柔的少女音，微笑着，语气亲切自然，语速稍慢)';
-const whisper = '(轻柔甜美的少女音，贴近耳边，纯气声耳语，缓慢温柔)';
+const whisper = '(whispers with a cute, shy smile)';
 /** @param {string} text @param {boolean} quiet @param {number|undefined} seed */
 export function voxInput(text, quiet, seed) {
   return JSON.stringify({
+    quiet,
     input: (quiet ? whisper : soft) + simplifyMandarin(text),
-    seed: seed ?? 42,
+    seed: seed ?? (quiet ? 13 : 42),
     temperature: 0.85,
     n_predict: 256,
   });
@@ -71,8 +72,8 @@ export class VoxServer {
   key = randomUUID();
   controller = new AbortController();
   port = 0;
-  /** @type {string|undefined} */
-  speaker;
+  /** @type {{air?: string, sugar?: string}} */
+  speakers = {};
   /** @param {string} line */
   ready(line) {
     if (this.port) return false;
@@ -83,15 +84,19 @@ export class VoxServer {
   }
   /** @param {string} input */
   async render(input) {
-    this.speaker ??= readFileSync(new URL('./voices/echan-zh-sugar.wav', import.meta.url)).toString(
+    // Select per take so a whisper never changes the following reply.
+    const { quiet, ...request } = JSON.parse(input);
+    const name = quiet ? 'air' : 'sugar';
+    const speaker = (this.speakers[name] ??= readFileSync(
+      new URL(`./voices/echan-zh-${name}.wav`, import.meta.url),
       'base64'
-    );
+    ));
     const response = await fetch('http://127.0.0.1:' + this.port + '/tts', {
       method: 'POST',
       redirect: 'error',
       signal: this.controller.signal,
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.key },
-      body: JSON.stringify({ ...JSON.parse(input), speaker_ref_b64: this.speaker }),
+      body: JSON.stringify({ ...request, speaker_ref_b64: speaker }),
     });
     if (!response.ok) throw Error('Vox synthesis failed');
     const b = Buffer.from(await response.arrayBuffer());
