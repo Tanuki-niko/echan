@@ -567,6 +567,7 @@ export function createDaemon(deps) {
         tags: parsed.requests.map(() => parsed.tag),
         harness: 'say',
         ...(cue !== undefined && { cue }),
+        ...(typeof body.show === 'string' && body.show.trim() && { subs: [body.show.trim().slice(0, 300)] }),
       };
       const generation = sayGeneration;
       const activeSwitches = () => {

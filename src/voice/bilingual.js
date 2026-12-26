@@ -98,5 +98,5 @@ export function subLine(job, input, plain) {
   let i = job.requests.findIndex((r) => r === said || r.includes(said) || said.includes(r));
   if (i < 0) i = Math.min(job._at ?? 0, job.subs.length - 1);
   job._at = i + 1;
-  return lead + job.subs[i];
+  return lead + job.subs[Math.min(i, job.subs.length - 1)];
 }

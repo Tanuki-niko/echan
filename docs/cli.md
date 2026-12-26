@@ -50,7 +50,7 @@ copied out of it, such as the kyoten plugin)
   control on|off                  Full control mode: hook replies, summaries, progress notes and
                                   avatar cues stay silent, so you drive voice, bubble and avatar
                                   yourself (say, cue, text)
-  say [--cue <name>|none] [--wait] <line>
+  say [--cue <name>|none] [--wait] [--show <texto>] <line>
                                   Speak one line as written with its leading voice tag, no tagger
                                   and no summary, e.g. echan say "[囁き]しーっ……": the tagless text
                                   goes in the bubble and the tag's cue plays; --cue overrides the

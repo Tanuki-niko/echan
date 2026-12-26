@@ -90,7 +90,7 @@ copied out of it, such as the kyoten plugin)
   control on|off                  Full control mode: hook replies, summaries, progress notes and
                                   avatar cues stay silent, so you drive voice, bubble and avatar
                                   yourself (say, cue, text)
-  say [--cue <name>|none] [--wait] <line>
+  say [--cue <name>|none] [--wait] [--show <texto>] <line>
                                   Speak one line as written with its leading voice tag, no tagger
                                   and no summary, e.g. echan say "[囁き]しーっ……": the tagless text
                                   goes in the bubble and the tag's cue plays; --cue overrides the
@@ -811,7 +811,7 @@ async function runSay(args, deps) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { cue: { type: 'string' }, wait: { type: 'boolean', default: false } },
+    options: { cue: { type: 'string' }, wait: { type: 'boolean', default: false }, show: { type: 'string' } },
   });
   if (positionals.length === 0) throw new UsageError('say takes the line to speak');
   /** @type {{ text: string, cue?: string | null, wait?: boolean }} */
@@ -834,6 +834,8 @@ async function runSay(args, deps) {
     }
   }
   if (values.wait) body.wait = true;
+  // pt-br patch: --show <texto> puts this text in the bubble instead of the spoken line
+  if (typeof values.show === 'string' && values.show.trim()) /** @type {any} */ (body).show = values.show.trim().slice(0, 300);
   const timeoutMs = values.wait ? SAY_WAIT_MS : SAY_START_MS;
   const post = () => call(deps, '/v1/say', { json: body, daemon: true, timeoutMs });
   let res = await unlessDown(post());
