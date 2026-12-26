@@ -49,6 +49,12 @@ const BASE_NAME =
 const EXTRA_NAME =
   /\b(?=[A-Za-z0-9_-]*?(?:api-key|access-key)|(?:[A-Za-z0-9_-]+[_-])?(?:otp|pin)(?=["']?\s*[=:]))[A-Za-z0-9_-]+/;
 
+/** Match the same assignment keys in decorated speech labels. */
+export const SECRET_LABEL = new RegExp(
+  `^["']?(?:[\\w-]+-)?(?:${BASE_NAME.source}|${EXTRA_NAME.source})["']?\\s*[:=]$`,
+  'i'
+);
+
 /**
  * A backtick before the value opens a code span. Inside a bare value it closes
  * the surrounding assignment. Keep embedded commas unless a new field follows.

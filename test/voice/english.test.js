@@ -2,7 +2,7 @@ import { describe, test, expect, vi, afterEach } from 'vitest';
 import { loadConfig } from '../../src/voice/config.js';
 import { englishProse, redactReply, toSpeech } from '../../src/voice/speech.js';
 import { sayLine, speakJob, heardAll } from '../../src/voice/say.js';
-import { selectProgress } from '../../src/voice/hook.js';
+import { handleStop, selectProgress } from '../../src/voice/hook.js';
 import { bubbleLines } from '../../src/daemon/avatar.js';
 import * as workers from '../../src/voice/english.js';
 
@@ -19,6 +19,155 @@ afterEach(() => {
 });
 
 describe('opt-in English', () => {
+  test.each([
+    '`API_KEY:`',
+    '`API_KEY` =',
+    '**`API_KEY:`**',
+    '<strong>password:</strong>',
+    '<b>password</b>:',
+    '<code>token:</code>',
+    '<strong><code>password:</code></strong>',
+    '<strong><code>password</code>:</strong>',
+    '<strong> <code>password:</code> </strong>',
+    '[token:](docs/foo\\(bar\\).md)',
+    '[X-Auth-Token:](https://example.org)',
+    '[`API_KEY`](docs) =',
+    '<strong>"password":</strong>',
+    '<span>password</span><span>:</span>',
+    '[password:](docs/foo(bar).md)',
+    '[API_KEY:](https://example.org/a(b(c)d))',
+  ])('redacts %s before removing markup on every output', async (label) => {
+    const text = 'Look. ' + label + ' testvalue Next.';
+    const raw = { last_assistant_message: text };
+    const start = vi.fn();
+    await handleStop({ harness: 'dsh', event: 'stop', raw }, config(), {
+      up: async () => true,
+      start,
+    });
+    const picked = selectProgress({ harness: 'dsh', event: 'post_tool', raw }, config(), {
+      isPlaying: () => false,
+      readState: () => ({}),
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(picked.ok).toBe(true);
+    if (!picked.ok) return;
+    const manual = sayLine('[whisper] ' + text, config());
+    expect(manual.ok).toBe(true);
+    const bubble = await bubbleLines(picked.redacted, config(), {
+      clean: picked.clean,
+      harness: 'dsh',
+      log: vi.fn(),
+    });
+    for (const result of [
+      start.mock.calls[0][0],
+      picked.requests,
+      picked.redacted,
+      manual,
+      bubble,
+    ]) {
+      expect(JSON.stringify(result)).not.toContain('testvalue');
+      expect(JSON.stringify(result)).toContain('Next.');
+    }
+  });
+  test.each([
+    'password: <span><span>foo</span>testvalue</span>',
+    '<strong>"password":</strong> "testvalue"',
+    '**password:** `testvalue!`',
+  ])('keeps the warning after %s', (assignment) => {
+    const text = 'Look. ' + assignment + ' Never deploy.';
+    for (const out of [
+      redactReply(text, true),
+      toSpeech(text, config()),
+      sayLine('[whisper] ' + text, config()),
+    ]) {
+      expect(JSON.stringify(out)).not.toContain('testvalue');
+      expect(JSON.stringify(out)).toContain('Never deploy.');
+    }
+  });
+  test('preserves both halves of bold headings and the safe text after inline code', () => {
+    const ja = '**実行結果:** テストが通ったよ！';
+    expect(toSpeech(ja, config())).toEqual(toSpeech(ja, config(false)));
+    expect(toSpeech('**Quick update:** All tests passed!', config())).toEqual([
+      'Quick update: All tests passed!',
+    ]);
+    const text = 'Done running `pnpm test`. **token:** 秘密の値 Everything passed!';
+    expect(toSpeech(text, config()).join(' ')).toContain('Everything passed!');
+    expect(toSpeech(text, config()).join(' ')).not.toContain('秘密');
+  });
+  test('also masks HTML-wrapped values before a mixed Japanese reply reaches the writer', async () => {
+    const text =
+      '日本語でテストします。'.repeat(12) +
+      '<strong>password:</strong> <code>testvalue more</code> Next.';
+    const reply = redactReply(text, true);
+    expect(reply).not.toContain('testvalue');
+    expect(reply).not.toContain('more');
+    expect(reply).toContain('Next.');
+    const parts = vi.fn(() => [Promise.resolve({ requests: ['確認しました。'], tags: [null] })]);
+    await bubbleLines(reply, config(), { harness: 'codex', parts, log: vi.fn() });
+    expect(parts).toHaveBeenCalledOnce();
+    expect(JSON.stringify(parts.mock.calls)).not.toContain('testvalue');
+  });
+  test.each([
+    'API_KEY=testvalue',
+    'password: testvalue',
+    '**token:** testvalue',
+    'password: testvalue, token: testvalue',
+    'API_KEY=testvalue; password: testvalue.',
+    '"password": "testvalue"',
+  ])('skips a masked assignment alone %s', (text) => {
+    expect(toSpeech(text, config())).toEqual([]);
+    expect(sayLine('[whisper] ' + text, config()).ok).toBe(false);
+  });
+  test.each(['irodori-tts-v5-pdd2', 'irodori-tts-40', 'drama-3-ja'])(
+    'selects whisper after cleaning Japanese link destinations on %s',
+    (model) => {
+      const cfg = loadConfig('stub', {
+        read: () => JSON.stringify({ tts: { english: true, model } }),
+      });
+      for (const label of ['docs', 'Docs']) {
+        expect(sayLine('[' + label + '](日本語.md "Read this") for details.', cfg)).toMatchObject({
+          ok: true,
+          tag: null,
+          english: true,
+          requests: [label + ' for details.'],
+        });
+        expect(sayLine('[' + label + '](./日本語.md) for details.', cfg)).toMatchObject({
+          ok: true,
+          tag: null,
+          english: true,
+          requests: [label + ' for details.'],
+        });
+      }
+      for (const line of [
+        'Please read [Docs](./日本語.md). **password:** testvalue',
+        'See `docs/手順.md` for details.',
+      ]) {
+        const parsed = sayLine('[whisper] ' + line, cfg);
+        expect(parsed).toMatchObject({ ok: true, tag: '[囁き]' });
+        expect(JSON.stringify(parsed)).not.toMatch(/testvalue|whisper|手順|日本語/);
+      }
+    }
+  );
+  test('English checks normalize accents and titles without borrowing a missing sentence from later words', () => {
+    expect(
+      heardAll(
+        'Wait. We cannot wait for the next release.',
+        'We cannot wait for the next release.',
+        0.65,
+        true
+      )
+    ).toBe(false);
+    expect(
+      heardAll(
+        'Wait. We cannot wait for the next release.',
+        'Wait, we cannot wait for the next release.',
+        0.65,
+        true
+      )
+    ).toBe(true);
+    expect(heardAll('See you at the café.', 'See you at the cafe.', 0.65, true)).toBe(true);
+    expect(heardAll('Dr. Smith is here.', 'Doctor Smith is here.', 0.65, true)).toBe(true);
+  });
   test.each(['irodori-tts-v5-pdd2', 'irodori-tts-v5', 'irodori-tts-40', 'drama-3-ja'])(
     'keeps scoped Japanese scripts on the existing %s route',
     (model) => {
@@ -37,6 +186,37 @@ describe('opt-in English', () => {
       }
     }
   );
+  test.each(['irodori-tts-v5-pdd2', 'irodori-tts-40', 'drama-3-ja'])(
+    'does not turn native stage directions into English on %s',
+    (model) => {
+      const base = loadConfig('stub', { read: () => JSON.stringify({ tts: { model } }) });
+      for (const line of [
+        '[囁き][soft inhale](おやすみ。)',
+        '[囁き][soft inhale](3、2、1。)',
+        '[囁き]<slow>[pause](おやすみ。): 3、2、1。</slow>',
+      ]) {
+        expect(sayLine(line, { ...base, english: true })).toEqual(sayLine(line, base));
+      }
+    }
+  );
+  test('redacts assignments in mixed native lines without dropping dialogue or leaking to the writer', () => {
+    const cfg = loadConfig('stub', {
+      read: () => JSON.stringify({ tts: { english: true, model: 'irodori-tts-v5-pdd2' } }),
+    });
+    for (const label of [
+      '`API_KEY:` testvalue',
+      '**password:** testvalue',
+      '<strong>password:</strong> testvalue',
+      'password: <slow>testvalue</slow>',
+    ]) {
+      const text = '[soft inhale]日本語。' + label + ' Next.';
+      const result = sayLine(text, cfg);
+      expect(result).toMatchObject({ ok: true });
+      expect(JSON.stringify(result)).toContain('日本語');
+      expect(JSON.stringify(result)).not.toContain('testvalue');
+      expect(redactReply(text, true)).not.toContain('testvalue');
+    }
+  });
   test('preserves the words inside a scoped English line', () => {
     expect(sayLine('[whisper]<slow>Close your eyes.</slow> Good night.', config())).toMatchObject({
       ok: true,
@@ -201,6 +381,7 @@ describe('opt-in English', () => {
     for (const tag of ['[whisper]', '[whispers]', '[囁き]']) {
       expect(sayLine(tag + ' Hey, Shino. Rest your head.', config())).toEqual({
         ok: true,
+        english: true,
         tag: '[囁き]',
         requests: ['Hey, Shino. Rest your head.'],
       });

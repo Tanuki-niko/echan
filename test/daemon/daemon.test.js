@@ -27,6 +27,7 @@ it('English preview uses the daemon worker, respects voice and cannot unlock man
     const text = 'Hey Shino!';
     expect(await daemon.say({ text })).toMatchObject({ ok: false });
     expect(await daemon.say({ text: 'こんにちは' }, true)).toMatchObject({ ok: false });
+    expect(await daemon.say({ text, cue: 'wink' }, true)).toMatchObject({ ok: false });
     const result = await daemon.say({ text }, true);
     expect(result.ok).toBe(true);
     if (result.ok) await result.done;
@@ -38,6 +39,36 @@ it('English preview uses the daemon worker, respects voice and cannot unlock man
     expect(await daemon.say({ text }, true)).toMatchObject({ ok: false });
   } finally {
     daemon.close();
+  }
+});
+
+it('keeps native manual lines on the Japanese route even if they contain Latin words', async () => {
+  for (const [model, text] of [
+    ['irodori-tts-v5-pdd2', '[soft inhale]OK!'],
+    ['drama-3-ja', '[吐息]OK!'],
+    ['irodori-tts-v5-pdd2', '[囁き][soft inhale]3、2、1、OK！'],
+  ]) {
+    const voice = loadConfig('stub', {
+      read: () => JSON.stringify({ tts: { model, english: true } }),
+    });
+    const speak = vi.fn(async () => {});
+    const { daemon } = setup({
+      loadSwitches: () => ({ voice: true, avatar: false, control: true }),
+      loadVoiceConfig: () => voice,
+      speak,
+    });
+    try {
+      const result = await daemon.say({ text });
+      expect(result.ok).toBe(true);
+      if (result.ok) await result.done;
+      expect(speak).toHaveBeenCalledWith(
+        expect.objectContaining({ english: false, requests: [expect.stringContaining('OK')] }),
+        expect.anything(),
+        expect.anything()
+      );
+    } finally {
+      daemon.close();
+    }
   }
 });
 

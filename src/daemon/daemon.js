@@ -485,6 +485,13 @@ export function createDaemon(deps) {
           fix: 'echan say "[囁き]こんにちは"',
         });
       }
+      if (preview && body.cue !== undefined) {
+        return Promise.resolve({
+          ok: false,
+          error: 'English preview does not accept a cue',
+          fix: 'use say in control mode',
+        });
+      }
       if (body.cue !== undefined && body.cue !== null && typeof body.cue !== 'string') {
         return Promise.resolve({
           ok: false,
@@ -531,6 +538,7 @@ export function createDaemon(deps) {
       const job = {
         requests: parsed.requests,
         tags: parsed.requests.map(() => parsed.tag),
+        ...(config.english && { english: preview || parsed.english === true }),
         harness: 'say',
         ...(cue !== undefined && { cue }),
       };

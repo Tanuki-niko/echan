@@ -28,6 +28,7 @@ import {
   balanceScopes,
   englishProse,
   englishScript,
+  hasLinkTarget,
   scriptRequests,
   V5_SCOPED_TAGS,
 } from './speech.js';
@@ -277,7 +278,7 @@ const hasSpeech = (text) => /[\p{L}\p{N}]/u.test(text.replace(UNSPOKEN, ''));
  * @param {string} input
  */
 function englishSentences(input) {
-  return input.split(/(?<=[.!?]["'”’)\]]*)\s+/u);
+  return input.split(/(?<!\b(?:Mr|Ms|Mrs|Dr|Prof|Sr|Jr)\.)(?<=[.!?]["'”’)\]]*)\s+/iu);
 }
 
 /**
@@ -325,6 +326,8 @@ export function heardAll(input, heard, minCoverage = DEFAULT_ASR_MIN_COVERAGE, e
     const words = (/** @type {string} */ s) =>
       s
         .replace(UNSPOKEN, '')
+        .normalize('NFKD')
+        .replace(/\p{M}/gu, '')
         .toLowerCase()
         .replace(/['’]/g, '')
         .replace(/\bshino[whb]?\b/g, 'shino')
@@ -333,15 +336,17 @@ export function heardAll(input, heard, minCoverage = DEFAULT_ASR_MIN_COVERAGE, e
     const got = words(heard);
     if (!got.length || heardCoverage(input, heard) < minCoverage) return false;
     let next = 0;
-    const sentences = englishSentences(input);
-    for (const sentence of sentences) {
-      const tail = words(sentence).at(-1);
-      if (!tail) continue;
-      const pos = got.indexOf(tail, next);
+    // Require every occurrence of sentence-ending words, in order. A
+    // later "wait" in "Wait. We cannot wait..." cannot cover both.
+    const expected = words(input);
+    const tails = new Set(englishSentences(input).map((sentence) => words(sentence).at(-1)));
+    for (const word of expected) {
+      if (!tails.has(word)) continue;
+      const pos = got.indexOf(word, next);
       if (pos < 0) return false;
       next = pos + 1;
     }
-    return words(input).at(-1) === got.at(-1);
+    return expected.at(-1) === got.at(-1);
   }
   const text = fold(heard);
   let from = 0;
@@ -672,11 +677,12 @@ export const isV5FreeTag = (tag) => tag.length <= 60 && V5_FREE_TAG.test(tag);
  *
  * @param {string} text
  * @param {import('./config.js').VoiceConfig} config
- * @returns {{ ok: true, requests: string[], tag: string | null } | { ok: false, error: string, fix: string }}
+ * @returns {{ ok: true, requests: string[], tag: string | null, english?: boolean } | { ok: false, error: string, fix: string }}
  */
 export function sayLine(text, config) {
   text = text.trim();
-  const lead = text.match(LEADING_TAG)?.[0] ?? null;
+  const first = text.match(LEADING_TAG)?.[0] ?? null;
+  const lead = config.english && first && hasLinkTarget(text, first.length) ? null : first;
   const v5 = config.engine === 'irodori' && irodoriVersion(config.model) === 5;
   const mapping = config.irodori[irodoriVersion(config.model) === 5 ? 'tagMap' : 'tagEmoji'];
   const allowed =
@@ -690,15 +696,22 @@ export function sayLine(text, config) {
     (v5 && isV5FreeTag(candidate)) || (config.engine === 'drama' && DRAMA_TAGS.has(candidate));
   /** @param {string} candidate */
   const isTag = (candidate) => nativeTag(candidate) || allowed.includes(candidate);
-  if (config.english) {
-    const requests = englishScript(lead ? text.slice(lead.length).trimStart() : text, isTag);
+  const englishTag =
+    lead === '[whisper]' || lead === '[whispers]'
+      ? '[囁き]'
+      : lead === '[gentle]'
+        ? '[優しく]'
+        : lead;
+  const native = lead && isTag(lead) && !Object.hasOwn(STYLE_DEFAULTS.tags, englishTag ?? '');
+  if (config.english && !native) {
+    // Preserve v5 event dialogue during detection even on older models,
+    // where the Japanese parser may otherwise treat it as link syntax.
+    const requests = englishScript(
+      lead ? text.slice(lead.length).trimStart() : text,
+      (candidate) => isTag(candidate) || isV5FreeTag(candidate)
+    );
     if (requests) {
-      const aliases = new Map([
-        ['[whisper]', '[囁き]'],
-        ['[whispers]', '[囁き]'],
-        ['[gentle]', '[優しく]'],
-      ]);
-      const tag = lead ? (aliases.get(lead) ?? lead) : null;
+      const tag = englishTag;
       if (tag && !Object.hasOwn(STYLE_DEFAULTS.tags, tag))
         return {
           ok: false,
@@ -707,7 +720,7 @@ export function sayLine(text, config) {
         };
       if (!requests.length)
         return { ok: false, error: 'nothing to speak', fix: 'give an English line' };
-      return { ok: true, requests, tag };
+      return { ok: true, requests, tag, english: true };
     }
   }
   const tag = lead && allowed.includes(lead) ? lead : null;
@@ -726,7 +739,8 @@ export function sayLine(text, config) {
     config.chunkChars,
     tag !== null && scopedTags(config).has(tag),
     v5,
-    isTag
+    isTag,
+    config.english
   );
   if (!requests.some(hasSpeech)) {
     return {
@@ -978,7 +992,7 @@ async function transcribeTake(port, pcm, rate, timeoutMs, language = 'ja') {
  * Speak one job (a reply or a progress note) to `play`: the spoken rewrite when the config asks
  * for it, else the tagged sentences. Stops as soon as `isAlive` turns false. Never throws.
  *
- * @param {{ requests: string[], reply?: string, clean?: boolean, harness: string, progress?: boolean, tags?: (string | null)[], cue?: string | null }} job
+ * @param {import('./hook.js').Job} job
  * @param {import('./config.js').VoiceConfig} config
  * @param {{
  *   play: (pcm: Buffer, rate: number) => void, onLine?: (input: string) => void,
@@ -993,7 +1007,7 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
   // Full-control jobs carry their tags already: no tagger, no rules fallback, and their lines
   // may carry Irodori-TTS v5 free-form English tags.
   const explicit = Array.isArray(job.tags);
-  const english = config.english && englishProse(requests.join(' '));
+  const english = config.english && (job.english ?? englishProse(requests.join(' ')));
   const synth = (/** @type {string} */ input, /** @type {number | undefined} */ seed) =>
     english
       ? englishTake(
