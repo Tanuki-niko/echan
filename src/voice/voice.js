@@ -354,7 +354,11 @@ export function statusLines(config, facts) {
     `engine: ${facts.up ? 'up' : 'down'} (${engineMeta})`,
     `voice file: ${facts.voiceFile ? `${config.voice} (${config.voiceFile})` : 'missing (run voice.js make or voice.js import)'}`,
     `tagger: ${tagger}`,
-    ...(config.english ? [ENGLISH_ON] : []),
+    ...(config.language === 'en'
+      ? [ENGLISH_ON]
+      : config.language === 'zh'
+        ? ['Mandarin: on (VoxCPM2, Sugar)']
+        : []),
   ];
 }
 
@@ -364,7 +368,7 @@ export const CANDIDATES = 6;
 
 /** `echan voice help`; docs/cli.md is generated from it (pnpm docs:cli). */
 export const VOICE_USAGE =
-  'usage: echan voice on [--model M] [--device D] [--steps N] [--codec-decoder D] | off | status | stop | model [M] [--device D] [--steps N] [--codec-decoder D] | voice [name] | english [on|off] | asr [qwen|cohere|off] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options] | install [--version X.Y.Z] [--no-modify-path]';
+  'usage: echan voice on [--model M] [--device D] [--steps N] [--codec-decoder D] | off | status | stop | model [M] [--device D] [--steps N] [--codec-decoder D] | voice [name] | language [ja|en|zh] | english [on|off] | asr [qwen|cohere|off] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options] | install [--version X.Y.Z] [--no-modify-path]';
 
 /**
  * 16-bit mono PCM as a WAVE file.
@@ -1406,12 +1410,13 @@ async function changeModel(prev, opts, configFile, command) {
  * Write a job file and run say.js in the foreground.
  *
  * @param {string[]} requests
+ * @param {string} generation cancel this preview if a stop arrives during startup
  * @param {string} reply the text as given, for the spoken version of a long one
  * @param {string} [harness]
  */
-function sayNow(requests, reply, harness = 'claude') {
+function sayNow(requests, generation, reply, harness = 'claude') {
   const job = path.join(os.tmpdir(), `kyoten-voice-${crypto.randomUUID()}.json`);
-  fs.writeFileSync(job, JSON.stringify({ requests, reply, harness }), {
+  fs.writeFileSync(job, JSON.stringify({ requests, generation, reply, harness }), {
     mode: 0o600,
   });
   return (
@@ -1524,8 +1529,12 @@ async function main() {
             ').\nFix: install the optional English runtime as described in docs/voice.md.'
         );
     }
-    if (mode) updateTtsConfig(configFile, (tts) => ({ ...tts, english: mode === 'on' }));
-    console.log((mode ? mode === 'on' : config.english) ? ENGLISH_ON : 'English: off');
+    if (mode)
+      updateTtsConfig(configFile, (tts) => {
+        delete tts.english;
+        return { ...tts, language: mode === 'on' ? 'en' : tts.language === 'zh' ? 'zh' : 'ja' };
+      });
+    console.log((mode ? mode === 'on' : config.language === 'en') ? ENGLISH_ON : 'English: off');
     console.log('Python: ' + python + '\nCache: ' + cache);
     return 0;
   }
@@ -1642,12 +1651,15 @@ async function main() {
     const requests = toSpeech(text, config);
     if (requests.length === 0) {
       console.error(
-        config.english ? 'nothing to speak' : 'nothing to speak (empty, or under 20% Japanese)'
+        config.language !== 'ja'
+          ? 'nothing to speak'
+          : 'nothing to speak (empty, or under 20% Japanese)'
       );
       return 1;
     }
+    const generation = claimGeneration(STATE_DIR);
     if (!(await requireEngine(config))) return 1;
-    return sayNow(requests, text, harness);
+    return sayNow(requests, generation, text, harness);
   }
   if (command === 'import') {
     const parsed = parseImportArgs(rest);

@@ -47,11 +47,11 @@ function isReference(value, code) {
 const BASE_NAME =
   /\b(?=[A-Za-z0-9_]*?(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|ACCESS_KEY))[A-Za-z0-9_]+/;
 const EXTRA_NAME =
-  /\b(?=[A-Za-z0-9_-]*?(?:api-key|access-key)|(?:[A-Za-z0-9_-]+[_-])?(?:otp|pin)(?=["']?\s*[=:]))[A-Za-z0-9_-]+/;
+  /\b(?=[A-Za-z0-9_-]*?(?:api-key|access-key)|(?:[A-Za-z0-9_-]+[_-])?(?:otp|pin)(?=["'「」『』“”‘’]?\s*[:=：＝]))[A-Za-z0-9_-]+/;
 
 /** Match the same assignment keys in decorated speech labels. */
 export const SECRET_LABEL = new RegExp(
-  `^["']?(?:[\\w-]+-)?(?:${BASE_NAME.source}|${EXTRA_NAME.source})["']?\\s*[:=]$`,
+  `^["'「」『』“”‘’]?(?:[\\w-]+-)?(?:${BASE_NAME.source}|${EXTRA_NAME.source})["'「」『』“”‘’]?\\s*[:=：＝]$`,
   'i'
 );
 
@@ -61,12 +61,12 @@ export const SECRET_LABEL = new RegExp(
  * @param {RegExp} name Pattern matching the assignment name.
  */
 function assignmentPattern(name) {
-  const separator = /(["']?\s*[=:]\s*)/;
-  const quoted = /"[^"]*"|'[^']*'|<[^>\n]*>/;
+  const separator = /(["'「」『』“”‘’]?\s*[:=：＝]\s*)/;
+  const quoted = /"[^"]*"|'[^']*'|「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|<[^>\n]*>/;
   // Match the entire opening run, then the same delimiter or the end of the line.
   const span = /(?<ticks>`+)(?!`)([^\r\n]*?)(?:(?<!`)\k<ticks>(?!`)|(?=[\r\n]|$))/;
   // A trailing '=' or '==' can be padding on part of a comma-containing value.
-  const nextField = `["']?(?:${BASE_NAME.source}|${EXTRA_NAME.source})["']?\\s*[:=]`;
+  const nextField = `["'「」『』“”‘’]?(?:${BASE_NAME.source}|${EXTRA_NAME.source})["'「」『』“”‘’]?\\s*[:=：＝]`;
   const prose = /[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|$/u;
   const atom = /[^\s`、。，,]/;
   const bare = `(?:${atom.source}|,(?!${prose.source}|${nextField}))+`;
@@ -103,7 +103,7 @@ const SECRET_RULES = [
   },
   {
     hint: /basic/i,
-    pattern: /\b(Authorization\s*:\s*Basic\s+)[A-Za-z0-9+/=]+/gi,
+    pattern: /\b(Authorization\s*[:：]\s*Basic\s+)[A-Za-z0-9+/=]+/gi,
     replace: (_match, prefix) => `${prefix}${REDACTED}`,
   },
   {

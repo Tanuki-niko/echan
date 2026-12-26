@@ -246,9 +246,11 @@ export const IRODORI_DEFAULTS = {
   }),
 };
 
+export const VOICE_LANGUAGES = { ja: '日本語', en: 'English', zh: '中文（普通話）' };
+/** @typedef {keyof typeof VOICE_LANGUAGES} VoiceLanguage */
+
 export const DEFAULTS = {
-  /** Opt in to local English speech alongside the Japanese engine. */
-  english: false,
+  language: /** @type {VoiceLanguage} */ ('ja'),
   speech: SPEECH_DEFAULT.posix,
   /** TTS engine family: `'auto'` detects `'irodori'` from the model name, otherwise `'drama'`. */
   engine: /** @type {'auto' | 'drama' | 'irodori'} */ ('auto'),
@@ -506,7 +508,12 @@ export function loadConfig(configFile, options = {}) {
     voiceFile: defaultVoiceFile,
     ...user,
     model: rawModel,
-    english: user.english === true,
+    language:
+      user.language === 'en' || user.language === 'zh'
+        ? user.language
+        : user.language === undefined && raw.tts?.english === true
+          ? 'en'
+          : DEFAULTS.language,
     engine,
     irodori,
     style,

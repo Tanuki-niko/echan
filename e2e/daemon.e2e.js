@@ -173,6 +173,54 @@ test('avatar only: tool calls move her, and the reply goes to the dialogue box',
   expect(asked).toEqual([]);
 });
 
+test('tray language selection persists and the daemon displays Traditional Mandarin verbatim', async () => {
+  setSwitches({ voice: false, avatar: true }, { jev: false });
+  const languages = () =>
+    ctx.app.evaluate(() =>
+      /** @type {any} */ (globalThis)
+        .__echanTray()
+        .find((/** @type {any} */ item) => item.label === 'Voice language')
+        .submenu.map((/** @type {any} */ s) => [s.label, s.checked])
+    );
+  expect(await languages()).toEqual([
+    ['日本語', true],
+    ['English', false],
+    ['中文（普通話）', false],
+  ]);
+  for (const [index, code] of [
+    [1, 'en'],
+    [2, 'zh'],
+    [0, 'ja'],
+  ]) {
+    await ctx.app.evaluate(
+      (_electron, i) =>
+        /** @type {any} */ (globalThis)
+          .__echanTray()
+          .find((/** @type {any} */ item) => item.label === 'Voice language')
+          .submenu[i].click(),
+      Number(index)
+    );
+    await expect
+      .poll(() => JSON.parse(readFileSync(path.join(ctx.home, 'config.json'), 'utf8')).tts.language)
+      .toBe(code);
+    await expect.poll(async () => (await languages())[Number(index)][1]).toBe(true);
+    await expect
+      .poll(() =>
+        ctx.app.evaluate(
+          () =>
+            /** @type {any} */ (globalThis)
+              .__echanTray()
+              .find((/** @type {any} */ item) => item.label === 'Voice language').enabled
+        )
+      )
+      .toBe(true);
+    if (code === 'zh') {
+      await hook(stop('軟體更新已經完成了。', 'zh'));
+      await expect.poll(bubbleText).toBe('軟體更新已經完成了。');
+    }
+  }
+});
+
 test('English opt-in sends a redacted English reply to the avatar without a Japanese rewrite', async () => {
   setSwitches({ voice: false, avatar: true }, { english: true, jev: false });
   await hook(stop('Hey, Shino! Let me see. **API_KEY:** hiddenvalue', 'english'));

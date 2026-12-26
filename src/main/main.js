@@ -61,7 +61,7 @@ import { relayAudio } from './relay.js';
 import { startControlServer } from './server.js';
 import { openSummarySettings } from './summary-window.js';
 import { readCatalog, voiceChoices } from './voices.js';
-import { loadConfig } from '../voice/config.js';
+import { loadConfig, VOICE_LANGUAGES } from '../voice/config.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.join(HERE, '..');
@@ -516,6 +516,15 @@ function menuTemplate() {
     },
     { label: 'Summary settings…', click: () => openSummarySettings(HIDDEN) },
     ...modelSubmenu(),
+    ...voiceSubmenu(
+      'Voice language',
+      'language',
+      Object.entries(VOICE_LANGUAGES).map(([name, label]) => ({
+        name,
+        label,
+        active: name === voices.language,
+      }))
+    ),
     ...voiceSubmenu('Voice model', 'model', voices.models),
     ...voiceSubmenu('Speaking voice', 'voice', voices.voices),
     {
@@ -846,15 +855,18 @@ async function switchModelFromMenu(name) {
 function currentVoices() {
   try {
     const config = loadConfig(settingsPath(), { voiceDir: VOICE_DIR });
-    return voiceChoices({
-      config,
-      catalog: voiceCatalog,
-      voiceDir: VOICE_DIR,
-      exists: existsSync,
-      userVoicesDir: userVoicesDir(),
-    });
+    return {
+      language: config.language,
+      ...voiceChoices({
+        config,
+        catalog: voiceCatalog,
+        voiceDir: VOICE_DIR,
+        exists: existsSync,
+        userVoicesDir: userVoicesDir(),
+      }),
+    };
   } catch {
-    return voiceMenu;
+    return { language: 'ja', ...voiceMenu };
   }
 }
 
@@ -878,8 +890,8 @@ async function refreshVoices() {
 
 /**
  * A radio submenu that switches with `echan voice <command> <name>`; none when nothing to pick.
- * @param {string} label @param {'model' | 'voice'} command
- * @param {{ name: string, active: boolean }[]} choices
+ * @param {string} label @param {'model' | 'voice'|'language'} command
+ * @param {{ name: string, active: boolean, label?:string }[]} choices
  * @returns {Electron.MenuItemConstructorOptions[]}
  */
 function voiceSubmenu(label, command, choices) {
@@ -889,7 +901,7 @@ function voiceSubmenu(label, command, choices) {
       label,
       enabled: !voiceBusy && !importBusy,
       submenu: choices.map((c) => ({
-        label: c.name,
+        label: c.label ?? c.name,
         type: 'radio',
         checked: c.active,
         click: () => c.active || runVoice([command, c.name]),

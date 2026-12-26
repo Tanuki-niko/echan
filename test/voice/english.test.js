@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, afterEach } from 'vitest';
 import { loadConfig } from '../../src/voice/config.js';
-import { englishProse, redactReply, toSpeech } from '../../src/voice/speech.js';
+import { redactReply, toSpeech } from '../../src/voice/speech.js';
 import { sayLine, speakJob, heardAll } from '../../src/voice/say.js';
 import { handleStop, selectProgress } from '../../src/voice/hook.js';
 import { bubbleLines } from '../../src/daemon/avatar.js';
@@ -103,7 +103,10 @@ describe('opt-in English', () => {
     expect(reply).not.toContain('more');
     expect(reply).toContain('Next.');
     const parts = vi.fn(() => [Promise.resolve({ requests: ['確認しました。'], tags: [null] })]);
-    await bubbleLines(reply, config(), { harness: 'codex', parts, log: vi.fn() });
+    const lines = await bubbleLines(reply, config(), { harness: 'codex', parts, log: vi.fn() });
+    expect(parts).not.toHaveBeenCalled();
+    expect(JSON.stringify(lines)).not.toContain('testvalue');
+    await bubbleLines(reply, config(false), { harness: 'codex', parts, log: vi.fn() });
     expect(parts).toHaveBeenCalledOnce();
     expect(JSON.stringify(parts.mock.calls)).not.toContain('testvalue');
   });
@@ -128,13 +131,11 @@ describe('opt-in English', () => {
         expect(sayLine('[' + label + '](日本語.md "Read this") for details.', cfg)).toMatchObject({
           ok: true,
           tag: null,
-          english: true,
           requests: [label + ' for details.'],
         });
         expect(sayLine('[' + label + '](./日本語.md) for details.', cfg)).toMatchObject({
           ok: true,
           tag: null,
-          english: true,
           requests: [label + ' for details.'],
         });
       }
@@ -180,9 +181,15 @@ describe('opt-in English', () => {
         '[優しく]<soft>今日はね。</soft>Thank you!',
         '[囁き]<slow>3、2、1。</slow>',
       ]) {
-        const actual = sayLine(text, { ...base, english: true });
+        const actual = sayLine(
+          text,
+          loadConfig('stub', {
+            read: () =>
+              JSON.stringify({ tts: { english: true, language: 'ja', model: base.model } }),
+          })
+        );
         expect(actual).toEqual(sayLine(text, base));
-        if (actual.ok) expect(englishProse(actual.requests.join(' '))).toBe(false);
+        if (actual.ok) expect(actual.requests.length).toBeGreaterThan(0);
       }
     }
   );
@@ -195,7 +202,15 @@ describe('opt-in English', () => {
         '[囁き][soft inhale](3、2、1。)',
         '[囁き]<slow>[pause](おやすみ。): 3、2、1。</slow>',
       ]) {
-        expect(sayLine(line, { ...base, english: true })).toEqual(sayLine(line, base));
+        expect(
+          sayLine(
+            line,
+            loadConfig('stub', {
+              read: () =>
+                JSON.stringify({ tts: { english: true, language: 'ja', model: base.model } }),
+            })
+          )
+        ).toEqual(sayLine(line, base));
       }
     }
   );
@@ -234,7 +249,15 @@ describe('opt-in English', () => {
       '[囁き]<slow>[soft inhale](おやすみ。): 3、2、1。</slow>',
       '[囁き]<slow>[soft inhale](3、2、1。): 3、2、1。</slow>',
     ]) {
-      expect(sayLine(text, { ...base, english: true })).toEqual(sayLine(text, base));
+      expect(
+        sayLine(
+          text,
+          loadConfig('stub', {
+            read: () =>
+              JSON.stringify({ tts: { english: true, language: 'ja', model: base.model } }),
+          })
+        )
+      ).toEqual(sayLine(text, base));
     }
   });
   test.each([
@@ -333,7 +356,8 @@ describe('opt-in English', () => {
   test('keeps Japanese defaults and mixed technical replies unchanged', () => {
     expect(toSpeech(line, config(false))).toEqual([]);
     const ja = 'テストが通ったよ。Run this now. PRも出すね。';
-    expect(toSpeech(ja, config())).toEqual(toSpeech(ja, config(false)));
+    expect(toSpeech(ja, config(false))).toEqual(['テストが通ったよ。', 'PRも出すね。']);
+    expect(toSpeech(ja, config()).join(' ')).toContain('Run this now.');
     expect(toSpeech('你好世界', config())).toEqual(toSpeech('你好世界', config(false)));
     expect(toSpeech('1234', config())).toEqual([]);
   });
@@ -381,7 +405,6 @@ describe('opt-in English', () => {
     for (const tag of ['[whisper]', '[whispers]', '[囁き]']) {
       expect(sayLine(tag + ' Hey, Shino. Rest your head.', config())).toEqual({
         ok: true,
-        english: true,
         tag: '[囁き]',
         requests: ['Hey, Shino. Rest your head.'],
       });

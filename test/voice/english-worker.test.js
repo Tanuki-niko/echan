@@ -1,5 +1,11 @@
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
+import path from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { fresh } from '../support.js';
+import { voxCommand } from '../../src/voice/vox.js';
 import { PassThrough } from 'node:stream';
+import { wavFile } from '../../src/voice/voice.js';
 import { spawn } from 'node:child_process';
 import { afterEach, test, expect, vi } from 'vitest';
 import { englishTake, stopEnglish, workerCommand } from '../../src/voice/english.js';
@@ -10,6 +16,7 @@ function stub(delayClose = false) {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
+    stderr: new PassThrough(),
     kill: vi.fn(),
   });
   if (!delayClose) child.kill.mockImplementation(() => child.emit('close', 0));
@@ -28,7 +35,78 @@ afterEach(() => {
   stopEnglish();
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
+});
+
+test('Vox finds the latest local build or falls back to PATH', () => {
+  const home = fresh();
+  vi.spyOn(os, 'homedir').mockReturnValue(home);
+  vi.stubEnv('ECHAN_VOX_SERVER', undefined);
+  vi.stubEnv('ECHAN_VOX_DIR', home);
+  const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  expect(voxCommand()[0]).toBe(exe);
+  const root = path.join(home, '.local', 'share', 'llama.cpp');
+  for (const build of ['b9', 'b10', 'b11', 'other']) {
+    const dir = path.join(root, build);
+    mkdirSync(dir, { recursive: true });
+    if (build !== 'b11') writeFileSync(path.join(dir, exe), '');
+  }
+  expect(voxCommand().slice(0, 3)).toEqual([
+    path.join(root, 'b10', exe),
+    '-m',
+    path.join(home, 'VoxCPM2-BF16.gguf'),
+  ]);
+});
+test('uses an authenticated local Vox server, reuses Sugar and cancels on switch', async () => {
+  const zh = { ...config, language: /** @type {const} */ ('zh') };
+  const { child } = stub();
+  const fetch = vi.fn(async () => new Response(wavFile(Buffer.alloc(160), 48000)));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubEnv('ECHAN_VOX_SERVER', 'test-server');
+  const first = englishTake(zh, '軟體更新了。', false, undefined, () => true);
+  expect(spawn).toHaveBeenCalledWith(
+    'test-server',
+    expect.arrayContaining(['--host', '127.0.0.1', '--port', '0', '--no-ui']),
+    expect.anything()
+  );
+  expect(JSON.stringify(vi.mocked(spawn).mock.calls[0][1])).not.toContain('軟體');
+  child.stderr.write('loading model\nlistening on http://localhost:58341\n');
+  await expect(first).resolves.toMatchObject({ rate: 48000, pcm: Buffer.alloc(160) });
+  child.stdout.write('listening on http://localhost:12345\n');
+  await englishTake(zh, '晚安。', true, 7, () => true);
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const calls = /** @type {any[]} */ (fetch.mock.calls);
+  expect(calls[0][0]).toBe('http://127.0.0.1:58341/tts');
+  const env = /** @type {any} */ (vi.mocked(spawn).mock.calls[0][2]).env;
+  expect(env.LLAMA_API_KEY).toMatch(/^[a-f0-9-]{36}$/);
+  expect(calls[0][1].headers.authorization).toBe('Bearer ' + env.LLAMA_API_KEY);
+  expect(calls[1][0]).toBe(calls[0][0]);
+  expect(calls[0][1].redirect).toBe('error');
+  const normal = JSON.parse(calls[0][1].body);
+  expect(normal.input).toContain('软体更新了。');
+  expect(normal.speaker_ref_b64.length).toBeGreaterThan(1000);
+  expect(JSON.parse(calls[1][1].body)).toMatchObject({
+    input: expect.stringContaining('耳语'),
+    seed: 7,
+  });
+  const next = stub();
+  const en = englishTake(config, 'Hey.', false, 13, () => true);
+  expect(child.kill).toHaveBeenCalledOnce();
+  next.ready();
+  next.result();
+  await en;
+});
+test.each(['http', 'bad wav', 'cancelled'])('tears down Vox on %s', async (reason) => {
+  const { child } = stub();
+  const fetch = vi.fn(async () => new Response('bad', { status: reason === 'http' ? 500 : 200 }));
+  vi.stubGlobal('fetch', fetch);
+  const first = englishTake({ ...config, language: 'zh' }, '測試', false, 13, () => true);
+  child.stderr.write('listening on http://127.0.0.1:58912\n');
+  if (reason === 'cancelled') stopEnglish();
+  await expect(first).rejects.toThrow('VoxCPM2');
+  expect(child.kill).toHaveBeenCalledOnce();
 });
 
 test('reuses ref34, passes text only through stdin, changes retry seed and closes idle worker', async () => {

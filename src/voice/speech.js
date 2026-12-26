@@ -90,17 +90,18 @@ function normalizeLabels(text) {
       .trim();
     // A native event like [pause](dialogue): must keep its dialogue.
     if (SECRET_LABEL.test(key)) return key;
-    return SECRET_LABEL.test(key + '=') && /^[*_~]*\s*[:=]/.test(input.slice(offset + match.length))
+    return SECRET_LABEL.test(key + '=') &&
+      /^[*_~]*\s*[:=：＝]/.test(input.slice(offset + match.length))
       ? key
       : match;
   };
   // A rich-text editor may wrap the separator in a separate span.
   const labels = mapElements(text, (element, offset, input) => {
     const inner = element.replace(/<[^>]*>/g, '').trim();
-    if (/^[=:]$/.test(inner)) return inner;
+    if (/^[:=：＝]$/.test(inner)) return inner;
     if (
       SECRET_LABEL.test(inner + '=') &&
-      /^\s*<[^>]+>\s*[:=]/.test(input.slice(offset + element.length))
+      /^\s*<[^>]+>\s*[:=：＝]/.test(input.slice(offset + element.length))
     )
       return inner;
     return unwrap(element, inner, offset, input);
@@ -111,19 +112,19 @@ function normalizeLabels(text) {
 /** Normalize before the hook's first redaction too, since the dialogue box
  * may receive only the redacted copy. Strip paired emphasis before handling
  * nested delimiters so a multiword or Japanese heading keeps no stray stars.
- * @param {string} text @param {boolean} [english]
+ * @param {string} text @param {boolean} [direct]
  */
-export function redactReply(text, english = false) {
-  if (!english) return redactSecrets(text);
+export function redactReply(text, direct = false) {
+  if (!direct) return redactSecrets(text);
   const plain = normalizeLabels(text)
     .replace(EMPHASIS, '$2')
-    .replace(/(?<![\w*~])[_*~]+(?=[a-z0-9][\w-]*[*~]*\s*[:=])/gi, '')
-    .replace(/([:=])[*_~]+(?=\s)/g, '$1')
-    .replace(/([a-z0-9])[*_~]+(?=\s*[:=])/gi, '$1')
+    .replace(/(?<![\w*~])[_*~]+(?=[a-z0-9][\w-]*[*~]*\s*[:=：＝])/gi, '')
+    .replace(/([:=：＝])[*_~]+(?=\s)/g, '$1')
+    .replace(/([a-z0-9])[*_~]+(?=\s*[:=：＝])/gi, '$1')
     .replace(EMPHASIS, '$2');
   // A paired element contains an actual value, unlike a lone <placeholder>.
   // Check immediately to the left, without scanning the full reply per element.
-  const beforeElement = /(?<=(["']?[\w-]+["']?\s*[:=]\s*))/y;
+  const beforeElement = /(?<=(["'「」『』“”‘’]?[\w-]+["'「」『』“”‘’]?\s*[:=：＝]\s*))/y;
   const masked = redactSecrets(
     mapElements(plain, (element, offset, input) => {
       beforeElement.lastIndex = offset;
@@ -546,15 +547,15 @@ export function stripPaths(text) {
  * markdown symbols, pictographs, and secrets.
  *
  * @param {string} text
- * @param {{ clean?: boolean, english?: boolean, protectLabels?: boolean, keepNumbers?: boolean, keepScopes?: boolean, dropInlineCode?: boolean, isTag?: (tag: string) => boolean }} [options] See toSpeech and scriptRequests.
+ * @param {{ clean?: boolean, direct?: boolean, protectLabels?: boolean, keepNumbers?: boolean, keepScopes?: boolean, dropInlineCode?: boolean, isTag?: (tag: string) => boolean }} [options] See toSpeech and scriptRequests.
  * @returns {string}
  */
 function stripMarkup(
   text,
   {
     clean = false,
-    english = false,
-    protectLabels = english,
+    direct = false,
+    protectLabels = direct,
     keepNumbers = false,
     keepScopes = false,
     dropInlineCode = false,
@@ -618,7 +619,7 @@ function stripMarkup(
     (protectLabels && !codeChanged) || (clean && !dropped && !codeChanged && prose === text)
       ? prose
       : redactReply(prose, protectLabels);
-  const noHtml = (english ? safe : safe.split(REDACTED).join(' '))
+  const noHtml = (direct ? safe : safe.split(REDACTED).join(' '))
     .replace(keepScopes ? SCRIPT_HTML_BLOCK : HTML_BLOCK, ' ')
     .replace(/<[^>]+>/g, (tag) => {
       const scoped = /^<(\/?)([a-z][\w-]*)>$/.exec(tag);
@@ -648,15 +649,17 @@ function stripMarkup(
   // before splitting or turning the underscore in API_KEY into a space.
   // Strip delivery scopes before the final assignment check, while keys
   // such as API_KEY still contain their underscores.
-  const masked = english ? redactSecrets(normalized.replace(SCOPED_TAG_RE, '')) : normalized;
+  const masked = direct ? redactSecrets(normalized.replace(SCOPED_TAG_RE, '')) : normalized;
   if (
-    english &&
+    direct &&
     masked.includes(REDACTED) &&
-    !/[\p{L}\p{N}]/u.test(masked.replace(/["']?[\w-]+["']?\s*[:=]\s*\[REDACTED\]/g, ''))
+    !/[\p{L}\p{N}]/u.test(
+      masked.replace(/["'「」『』“”‘’]?[\w-]+["'「」『』“”‘’]?\s*[:=：＝]\s*\[REDACTED\]/g, '')
+    )
   )
     return '';
-  const cleaned = english ? masked.split(REDACTED).join(' ') : masked;
-  const preserveCase = english && englishProse(cleaned);
+  const cleaned = direct ? masked.split(REDACTED).join(' ') : masked;
+  const preserveCase = direct;
   return (
     cleaned
       // Forms Drama reads badly (measured, voice-plugin task s1): "#81" as a
@@ -929,70 +932,60 @@ export function scriptRequests(text, chunkChars, scoped, v5 = false, isTag, prot
   return v5 ? balanceScopes(requests) : requests;
 }
 
-/**
- * Choose once per job. Japanese with technical terms keeps its existing
- * voice and sample rate. Only Latin prose opts in.
- * @param {string} text
+/** Group direct speech without the Japanese summarizer. Leave enough
+ * room for the Vox frame budget even with slower Mandarin delivery.
+ * @param {string} prose @param {number} maxChars @param {string} language
  */
-export function englishProse(text) {
-  // A countdown can carry Latin delivery tags but no English words.
-  return (
-    /[a-z]/i.test(stripScriptTags(text)) && !/\p{L}/u.test(text.replace(/\p{Script=Latin}/gu, ''))
-  );
-}
-
-/** Keep English punctuation and word boundaries when joining short sentences.
- * @param {string} prose @param {number} maxChars
- */
-function englishRequests(prose, maxChars) {
+function directRequests(prose, maxChars, language) {
   if (!(maxChars > 0) || /^\s*[\w-]+\s*=\s*$/.test(prose)) return [];
-  const width = Math.min(140, maxChars);
+  const width = Math.min(language === 'zh' ? 48 : 140, maxChars);
   /** @type {string[]} */
   const out = [];
   let used = 0;
   for (const part of splitRequests(prose, width, false)) {
     const last = out.length - 1;
-    used += part.length + (last >= 0 ? 1 : 0);
+    const join = language === 'zh' && last >= 0 && !/[a-z0-9.!?]$/i.test(out[last]) ? '' : ' ';
+    used += part.length + (last >= 0 ? join.length : 0);
     if (used > maxChars) break;
-    if (last >= 0 && out[last].length + 1 + part.length <= width) out[last] += ' ' + part;
+    if (last >= 0 && out[last].length + join.length + part.length <= width)
+      out[last] += join + part;
     else out.push(part);
   }
   return out;
 }
 
-/** @param {string} text @param {(tag:string)=>boolean} isTag */
-export function englishScript(text, isTag) {
+/** @param {string} text @param {(tag:string)=>boolean} isTag @param {string} language */
+export function directScript(text, isTag, language) {
   // Parse dialogue with the same tag/link rules as scriptRequests. Strip
   // scopes only afterwards so [event]<slow>(words)</slow> never becomes a link.
   const prose = stripMarkup(text, {
     keepNumbers: true,
     keepScopes: true,
-    english: true,
+    direct: true,
     isTag,
   });
-  if (!prose.trim()) return [];
-  // A native event belongs to its Japanese engine, even before a short
-  // Latin interjection. Link destinations have already been removed.
-  if (prose.match(/\[[^\]\n]*\]/g)?.some(isTag)) return null;
-  return englishProse(prose) ? englishRequests(prose, Infinity) : null;
+  const spoken = prose.replace(/\[([^\]\n]*)\]/g, (tag, label) => (isTag(tag) ? '' : label));
+  return directRequests(spoken, Infinity, language);
 }
 
 /**
  * The requests to speak for one reply, untagged; empty when nothing should be spoken.
  *
  * @param {unknown} text the agent's reply
- * @param {{ maxChars: number, chunkChars: number, english?: boolean }} config
+ * @param {{ maxChars: number, chunkChars: number, language?: import('./config.js').VoiceLanguage }} config
  * @param {{ clean?: boolean }} [options] `clean`: `redactSecrets(text)` already returned `text`
  * @returns {string[]}
  */
 export function toSpeech(text, config, options = {}) {
   if (typeof text !== 'string' || text.trim() === '') return [];
-  const prose = stripMarkup(text, { ...options, english: config.english });
+  const language = config.language ?? 'ja';
+  const direct = language !== 'ja';
+  const prose = stripMarkup(text, { ...options, direct });
   const shareText = text.includes('`')
-    ? stripMarkup(text, { ...options, english: config.english, dropInlineCode: true })
+    ? stripMarkup(text, { ...options, direct, dropInlineCode: true })
     : prose;
-  if (config.english && englishProse(shareText) && englishProse(prose)) {
-    return englishRequests(prose, config.maxChars);
+  if (direct) {
+    return /\p{L}/u.test(shareText) ? directRequests(prose, config.maxChars, language) : [];
   }
   if (japaneseShare(shareText) < MIN_JAPANESE_SHARE) return [];
   const out = [];

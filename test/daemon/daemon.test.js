@@ -21,12 +21,12 @@ const config = loadConfig(path.join(fresh(), 'config.json'));
 
 it('English preview uses the daemon worker, respects voice and cannot unlock manual speech', async () => {
   const flags = { voice: true, avatar: false, control: false };
-  const voice = { ...config, english: true };
+  /** @type {typeof config} */ const voice = { ...config, language: 'en' };
   const { daemon, spoken } = setup({ loadSwitches: () => flags, loadVoiceConfig: () => voice });
   try {
     const text = 'Hey Shino!';
     expect(await daemon.say({ text })).toMatchObject({ ok: false });
-    expect(await daemon.say({ text: 'こんにちは' }, true)).toMatchObject({ ok: false });
+    expect(await daemon.say({ text: '123' }, true)).toMatchObject({ ok: false });
     expect(await daemon.say({ text, cue: 'wink' }, true)).toMatchObject({ ok: false });
     const result = await daemon.say({ text }, true);
     expect(result.ok).toBe(true);
@@ -35,7 +35,7 @@ it('English preview uses the daemon worker, respects voice and cannot unlock man
     flags.voice = false;
     expect(await daemon.say({ text }, true)).toMatchObject({ ok: false });
     flags.voice = true;
-    voice.english = false;
+    voice.language = 'ja';
     expect(await daemon.say({ text }, true)).toMatchObject({ ok: false });
   } finally {
     daemon.close();
@@ -49,7 +49,7 @@ it('keeps native manual lines on the Japanese route even if they contain Latin w
     ['irodori-tts-v5-pdd2', '[囁き][soft inhale]3、2、1、OK！'],
   ]) {
     const voice = loadConfig('stub', {
-      read: () => JSON.stringify({ tts: { model, english: true } }),
+      read: () => JSON.stringify({ tts: { model, language: 'ja', english: true } }),
     });
     const speak = vi.fn(async () => {});
     const { daemon } = setup({
@@ -62,8 +62,8 @@ it('keeps native manual lines on the Japanese route even if they contain Latin w
       expect(result.ok).toBe(true);
       if (result.ok) await result.done;
       expect(speak).toHaveBeenCalledWith(
-        expect.objectContaining({ english: false, requests: [expect.stringContaining('OK')] }),
-        expect.anything(),
+        expect.objectContaining({ requests: [expect.stringContaining('OK')] }),
+        expect.objectContaining({ language: 'ja' }),
         expect.anything()
       );
     } finally {
@@ -924,6 +924,41 @@ describe('createDaemon', () => {
     expect(sinks[1].finish).toHaveBeenCalledOnce();
   });
 
+  it.each(['stop', 'progress'])(
+    'drops pending %s on a language switch while the engine is starting',
+    async (kind) => {
+      const ready = Promise.withResolvers();
+      const entered = Promise.withResolvers();
+      const voice = {
+        ...config,
+        language: /** @type {const} */ ('zh'),
+        progress: { ...config.progress, enabled: true },
+      };
+      let started = false;
+      const { daemon, spoken } = setup({
+        loadVoiceConfig: () => voice,
+        engineUp: async () => started,
+        startEngine: async () => {
+          entered.resolve(undefined);
+          await ready.promise;
+          started = true;
+          return true;
+        },
+      });
+      open.push(daemon);
+      const event = kind === 'stop' ? stop('測試完成。') : codexProgress('switch', '測試完成。');
+      daemon.event(event);
+      await entered.promise;
+      daemon.event(stop('先前的訊息。'));
+      daemon.stop();
+      ready.resolve(undefined);
+      await flush(daemon);
+      expect(spoken).toEqual([]);
+      daemon.event(event);
+      await flush(daemon);
+      expect(spoken).toEqual(['測試完成。']);
+    }
+  );
   it('stops speaking on request and reports its status', async () => {
     /** @type {() => void} */
     let release = () => {};

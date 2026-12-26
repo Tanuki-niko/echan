@@ -14,22 +14,56 @@ supported agent CLIs, the hooks, and the voice/avatar switches are in the [READM
 and the daemon in [design.md](design.md); this page covers the engine, the models, the voices, and
 `<data>/config.json` (`tts` object and top-level `progress` flag).
 
-## Experimental English
+## Voice language
 
-Japanese remains the default. With English enabled, a reply or progress note consisting
-of Latin-script prose goes to **KittenTTS 2**. E-chan uses the Sweet Soft English
-reference (`ref34`), the stable preset and seed 13 for the first take. Automatic
-speech still strips markup, paths and secrets. It reads the text directly up to
-the reply or progress limit, bypassing Japanese summaries and style tagging.
-This is a script heuristic. Other Latin-script languages can trigger it too.
-Mixed Japanese replies still follow the Japanese rules. It does not translate.
+Japanese is the default. Choose **Voice language** in the tray or run the CLI
+to persist one `tts.language` for replies, progress, previews and `say`.
+The choice applies to mixed text too. There is no language detection or
+translation. Use text in the language you select.
 
-Keep the normal speech.cpp engine running for Japanese and take verification.
-Use Qwen3-ASR for English checks. The English worker starts on first use and
-exits after one minute idle, on stop or when switching English models.
-Only one English worker runs at once. Cold starts take longer.
+```sh
+node cli/echan.js voice language       # show current selection
+node cli/echan.js voice language en    # English, after setup below
+node cli/echan.js voice language zh    # Mandarin, after setup below
+node cli/echan.js voice language ja    # return to Japanese
+```
 
-### Setup
+Switching stops playback. It leaves the voice switch, Japanese model and voice
+settings alone. Prepare optional models separately. English and Mandarin read
+cleaned text directly up to the reply or progress limit, skipping the Japanese
+summarizer and style tagger. Keep speech.cpp running with Qwen3-ASR for take
+verification. For either language, `voice test` uses the daemon and needs voice on.
+Only one optional worker runs at a time. It loads on first use and exits on stop,
+model change or after one idle minute.
+
+### Experimental Mandarin
+
+Mandarin uses VoxCPM2 with E-chan's bundled Sugar reference. Traditional and
+Simplified text are both accepted. OpenCC converts Traditional characters
+for synthesis and transcript checks only. The bubble keeps the original script.
+Pronunciation can vary, especially for names and technical terms.
+
+1. Set up Japanese speech as described below. Install a llama.cpp build with
+   VoxCPM2 support in `llama-server` (tested with b13494). Set `ECHAN_VOX_SERVER`
+   to the executable or use `~/.local/share/llama.cpp/b<build>/` or PATH.
+2. Place `VoxCPM2-BF16.gguf` and `mmproj-VoxCPM2-BF16.gguf` from
+   [VoxCPM2 GGUF](https://huggingface.co/ggml-org/VoxCPM2-GGUF) in
+   `~/Models/VoxCPM2/` or set `ECHAN_VOX_DIR` to that directory.
+   Set overrides in the daemon environment before startup.
+3. With voice on, run `node cli/echan.js voice language zh` and
+   `node cli/echan.js voice test "你回來啦？我剛泡了兩杯熱茶。"`.
+   A leading `[whisper]` on a manual `say` requests a softer delivery.
+   The result may still sound voiced.
+
+The worker starts a local server on a random loopback port with a temporary
+API key. The text and reference stay on the machine.
+
+### Experimental English
+
+English uses **KittenTTS 2** with the Sweet Soft reference (`ref34`),
+the stable preset and seed 13 for the first take.
+
+#### Setup
 
 First set up Japanese speech below. Run `node cli/echan.js voice english` to see
 the interpreter and cache paths. Use a dedicated Python 3.12 environment.
@@ -57,13 +91,12 @@ node cli/echan.js voice english off
 ```
 
 `voice english on` downloads missing weights without loading another model before
-setting `tts.english` to true. It does not turn on the master voice switch.
-Subsequent Kitten synthesis runs offline. Disable English alone with
-`voice english off`. Use `voice stop` to interrupt current playback.
-An English `voice test` uses the daemon and requires the voice switch on,
-so testing does not start a second copy of the English model.
+selecting English. It leaves the master voice switch unchanged.
+Subsequent Kitten synthesis runs offline. `voice english off` returns
+English to Japanese and leaves Mandarin selected if already active.
+Legacy `tts.english: true` selects English until you set `tts.language`.
 
-### English whispers
+#### English whispers
 
 Explicit `[whisper]`, `[whispers]` or `[囁き]` at the start of an English
 `say` line selects the Night Train voice and multilingual **Drama 3**.

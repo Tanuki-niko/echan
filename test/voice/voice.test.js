@@ -1,3 +1,5 @@
+import { claimGeneration, isCurrentGeneration } from '../../src/voice/proc.js';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
@@ -379,6 +381,30 @@ describe('voice.js off (CLI)', () => {
     });
   }
 
+  test('a stopped Japanese preview cannot reclaim playback after the engine check', async () => {
+    const { server, port } = await fakeEngine();
+    const home = fresh(),
+      voiceDir = fresh(),
+      state = path.join(voiceDir, 'state');
+    writeFileSync(
+      path.join(home, 'config.json'),
+      JSON.stringify({ tts: { port, jev: false, style: null } })
+    );
+    server.prependOnceListener('request', () => claimGeneration(state, { token: 'stopped' }));
+    try {
+      const child = spawn(process.execPath, [VOICE, 'test', 'お帰り。'], {
+        env: { ...process.env, ECHAN_HOME: home, ECHAN_VOICE_DIR: voiceDir },
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const [code] = await once(child, 'close');
+      expect(isCurrentGeneration(state, 'stopped')).toBe(true);
+      expect(code).toBe(0);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
   test('should exit 0 once the engine stops answering', async () => {
     const { server, port } = await fakeEngine();
     const done = startOff(port, 3000);

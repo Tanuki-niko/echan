@@ -33,19 +33,74 @@ function io(over = {}) {
 const json = (/** @type {string} */ file) => JSON.parse(readFileSync(file, 'utf8'));
 
 describe('echan voice', () => {
+  it('selects a persistent voice language without enabling voice or changing its model', async () => {
+    const t = io();
+    const file = t.deps.settingsFile;
+    expect(await main(['voice', 'language'], t.deps)).toBe(0);
+    expect(t.out.at(-1)).toContain('ja');
+    writeFileSync(
+      file,
+      JSON.stringify({ voice: false, tts: { model: 'irodori-tts-v5', english: true } })
+    );
+    for (const language of ['zh', 'en', 'ja']) {
+      expect(await main(['voice', 'language', language], t.deps)).toBe(0);
+      expect(json(file)).toEqual({ voice: false, tts: { model: 'irodori-tts-v5', language } });
+      expect(await main(['voice', 'language'], t.deps)).toBe(0);
+      expect(t.out.at(-1)).toContain(language);
+    }
+    expect(await main(['voice', 'language', 'yue'], t.deps)).not.toBe(0);
+    expect(await main(['voice', 'language', 'en', 'zh'], t.deps)).not.toBe(0);
+    expect(json(file).tts.language).toBe('ja');
+    expect(t.request).toHaveBeenCalledWith(expect.objectContaining({ path: '/v1/stop' }));
+  });
+  it.each([
+    ['language', 'zh'],
+    ['english', 'on'],
+    ['english', 'off'],
+  ])('voice %s %s stops standalone and daemon playback', async (sub, value) => {
+    const t = io();
+    if (value === 'off')
+      writeFileSync(t.deps.settingsFile, JSON.stringify({ tts: { language: 'en' } }));
+    expect(await main(['voice', sub, value], t.deps)).toBe(0);
+    expect(t.request).toHaveBeenCalledWith(expect.objectContaining({ path: '/v1/stop' }));
+    expect(t.spawned.at(-1)?.at(-1)).toBe('stop');
+  });
+  it('stops after English setup even if English was selected when setup started', async () => {
+    const t = io();
+    writeFileSync(t.deps.settingsFile, JSON.stringify({ tts: { language: 'en' } }));
+    expect(await main(['voice', 'english', 'on'], t.deps)).toBe(0);
+    expect(t.request).toHaveBeenCalledWith(expect.objectContaining({ path: '/v1/stop' }));
+    expect(t.spawned.at(-1)?.at(-1)).toBe('stop');
+  });
+  it('previews Mandarin on the daemon including Latin text', async () => {
+    const t = io();
+    writeFileSync(t.deps.settingsFile, JSON.stringify({ tts: { language: 'zh' } }));
+    expect(await main(['voice', 'test', 'Hello, 世界！'], t.deps)).toBe(0);
+    expect(t.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/v1/voice-test',
+        json: { text: 'Hello, 世界！', wait: true },
+      })
+    );
+    expect(t.spawned).toEqual([]);
+  });
   it('runs English tests on the daemon rather than loading another copy of the model', async () => {
     const t = io();
     writeFileSync(t.deps.settingsFile, JSON.stringify({ tts: { english: true } }));
     expect(await main(['voice', 'test', '--harness', 'codex', 'Hey, Shino!'], t.deps)).toBe(0);
     expect(t.request).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: '/v1/english-test',
+        path: '/v1/voice-test',
         json: { text: 'Hey, Shino!', wait: true },
       })
     );
     expect(t.spawned).toEqual([]);
     await main(['voice', 'test', 'こんにちは。'], t.deps);
-    expect(t.spawned).toHaveLength(1);
+    expect(t.spawned).toEqual([]);
+    await main(['voice', 'language', 'ja'], t.deps);
+    expect(t.spawned.at(-1)?.at(-1)).toBe('stop');
+    await main(['voice', 'test', 'こんにちは。'], t.deps);
+    expect(t.spawned.at(-1)?.at(-2)).toBe('test');
   });
   it('on: sets the switch, records the clone, and forwards flags to the engine', async () => {
     const t = io();

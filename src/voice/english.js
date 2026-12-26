@@ -1,5 +1,6 @@
-// Kitten and speech.cpp both send 16-bit mono PCM over private line-delimited
-// pipes. Keep at most one English model resident between requests.
+// Keep one auxiliary voice model resident. Kitten and Drama use protocol 4
+// pipes. Vox uses a local llama-server with the same cancellation lifecycle.
+import { VoxServer, voxCommand, voxInput } from './vox.js';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -49,12 +50,22 @@ class Worker {
   force;
   rate = 0;
   closed = false;
-  /** @param {string[]} command */
-  constructor(command) {
+  /** @param {string[]} command @param {boolean} mandarin */
+  constructor(command, mandarin) {
     this.command = command;
     const [bin, ...args] = command;
-    this.label = args[0] === 'worker' ? 'Drama 3 whisper' : 'KittenTTS 2';
-    const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const vox = (this.vox = mandarin ? new VoxServer() : null);
+    this.label = vox ? 'VoxCPM2' : args[0] === 'worker' ? 'Drama 3 whisper' : 'KittenTTS 2';
+    const child = spawn(bin, args, {
+      stdio: 'pipe',
+      windowsHide: true,
+      ...(vox && {
+        env: {
+          ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^LLAMA_/i.test(k))),
+          LLAMA_API_KEY: vox.key,
+        },
+      }),
+    });
     this.child = child;
     child.on('error', () => this.stop('cannot start worker'));
     child.stdin.on('error', () => this.stop('broken input'));
@@ -63,9 +74,37 @@ class Worker {
       clearTimeout(this.force);
       if (worker === this) worker = undefined;
     });
+    if (vox) {
+      for (const input of [child.stdout, child.stderr]) {
+        const log = createInterface({ input });
+        log.on('error', () => this.stop('broken output'));
+        log.on('line', (line) => {
+          if (vox.ready(line)) this.sendVox(vox);
+        });
+      }
+      return;
+    }
+    child.stderr.resume();
     const lines = createInterface({ input: child.stdout });
     lines.on('error', () => this.stop('broken output'));
     lines.on('line', (line) => this.receive(line));
+  }
+  /** @param {VoxServer} vox */
+  sendVox(vox) {
+    const p = this.pending;
+    if (!p) return;
+    vox.render(p.request).then(
+      (take) => {
+        if (this.pending === p) this.finish(p, take);
+      },
+      () => this.stop('synthesis failed')
+    );
+  }
+  /** @param {Pending} p @param {Take} take */
+  finish(p, take) {
+    this.clear();
+    this.idle = setTimeout(() => this.stop(), idleMs);
+    p.resolve(take);
   }
   /** @param {string} line */
   receive(line) {
@@ -93,9 +132,7 @@ class Worker {
       } else if (message.type === 'end') {
         if (!p.bytes || message.stop !== 'complete' || message.samples * 2 !== p.bytes)
           return this.stop('incomplete audio');
-        this.clear();
-        this.idle = setTimeout(() => this.stop(), idleMs);
-        p.resolve({ pcm: Buffer.concat(p.chunks), rate: this.rate });
+        this.finish(p, { pcm: Buffer.concat(p.chunks), rate: this.rate });
       } else if (message.type !== 'progress') {
         const code = message.error?.code;
         this.stop(typeof code === 'string' && /^\w{1,48}$/.test(code) ? code : 'worker failed');
@@ -115,6 +152,7 @@ class Worker {
   stop(reason = 'cancelled') {
     if (this.closed) return;
     this.closed = true;
+    this.vox?.controller.abort();
     this.pending?.reject(new Error(this.label + ': ' + reason + ' (see docs/voice.md)'));
     this.clear();
     this.force = setTimeout(() => this.child.kill('SIGKILL'), 1000);
@@ -154,7 +192,8 @@ class Worker {
           if (!alive()) this.stop();
         }, 100),
       };
-      if (this.rate) this.child.stdin.write(request);
+      if (this.vox?.port) this.sendVox(this.vox);
+      else if (this.rate) this.child.stdin.write(request);
     });
   }
 }
@@ -168,13 +207,15 @@ export function stopEnglish() {
 }
 
 /**
- * @param {Pick<import('./config.js').VoiceConfig,'speech'|'synthTimeoutMs'>} config
+ * @param {Pick<import('./config.js').VoiceConfig,'speech'|'synthTimeoutMs'> & {language?:string}} config
  * @param {string} text @param {boolean} whisper @param {number|undefined} seed
  * @param {()=>boolean} alive
  */
 export async function englishTake(config, text, whisper, seed, alive) {
   if (!alive()) throw Error('cancelled');
-  const command = workerCommand(config.speech, whisper);
+  const mandarin = config.language === 'zh';
+  const input = mandarin ? voxInput(text, whisper, seed) : null;
+  const command = mandarin ? voxCommand() : workerCommand(config.speech, whisper);
   const ticket = ++generation;
   if (
     worker &&
@@ -184,7 +225,8 @@ export async function englishTake(config, text, whisper, seed, alive) {
     if (worker) await worker.waitForClose(config.synthTimeoutMs);
     if (ticket !== generation || !alive()) throw Error('cancelled');
   }
-  worker ??= new Worker(command);
+  worker ??= new Worker(command, mandarin);
+  if (input) return worker.render(input, config.synthTimeoutMs, alive);
   const request = {
     type: 'synthesize',
     id: 'take',
