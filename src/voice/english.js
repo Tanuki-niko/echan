@@ -45,6 +45,8 @@ class Worker {
   pending = null;
   /** @type {NodeJS.Timeout|undefined} */
   idle;
+  /** @type {NodeJS.Timeout|undefined} */
+  force;
   rate = 0;
   closed = false;
   /** @param {string[]} command */
@@ -54,9 +56,13 @@ class Worker {
     this.label = args[0] === 'worker' ? 'Drama 3 whisper' : 'KittenTTS 2';
     const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     this.child = child;
-    child.once('error', () => this.stop('cannot start worker'));
+    child.on('error', () => this.stop('cannot start worker'));
     child.stdin.on('error', () => this.stop('broken input'));
-    child.once('close', () => this.stop('worker exited'));
+    child.once('close', () => {
+      this.stop('worker exited');
+      clearTimeout(this.force);
+      if (worker === this) worker = undefined;
+    });
     const lines = createInterface({ input: child.stdout });
     lines.on('error', () => this.stop('broken output'));
     lines.on('line', (line) => this.receive(line));
@@ -111,7 +117,27 @@ class Worker {
     this.closed = true;
     this.pending?.reject(new Error(this.label + ': ' + reason + ' (see docs/voice.md)'));
     this.clear();
+    this.force = setTimeout(() => this.child.kill('SIGKILL'), 1000);
     this.child.kill();
+  }
+  /** Keep the old model as the sole worker until the OS confirms exit.
+   * @param {number} ms
+   */
+  waitForClose(ms) {
+    return new Promise((resolve, reject) => {
+      const closed = () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+      const timer = setTimeout(
+        () => {
+          this.child.off('close', closed);
+          reject(new Error(this.label + ': shutdown timeout'));
+        },
+        Math.min(ms, 5000)
+      );
+      this.child.once('close', closed);
+    });
   }
   /** @param {string} request @param {number} ms @param {()=>boolean} alive @returns {Promise<Take>} */
   render(request, ms, alive) {
@@ -135,9 +161,10 @@ class Worker {
 
 /** @type {Worker|undefined} */
 let worker;
+let generation = 0;
 export function stopEnglish() {
+  generation++;
   worker?.stop();
-  worker = undefined;
 }
 
 /**
@@ -148,15 +175,16 @@ export function stopEnglish() {
 export async function englishTake(config, text, whisper, seed, alive) {
   if (!alive()) throw Error('cancelled');
   const command = workerCommand(config.speech, whisper);
+  const ticket = ++generation;
   if (
-    !worker ||
-    worker.closed ||
-    worker.pending ||
-    worker.command.join('\0') !== command.join('\0')
+    worker &&
+    (worker.closed || worker.pending || worker.command.join('\0') !== command.join('\0'))
   ) {
-    stopEnglish();
-    worker = new Worker(command);
+    worker.stop();
+    if (worker) await worker.waitForClose(config.synthTimeoutMs);
+    if (ticket !== generation || !alive()) throw Error('cancelled');
   }
+  worker ??= new Worker(command);
   const request = {
     type: 'synthesize',
     id: 'take',

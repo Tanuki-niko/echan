@@ -6,12 +6,13 @@ import { englishTake, stopEnglish, workerCommand } from '../../src/voice/english
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 const config = { speech: 'speech', synthTimeoutMs: 5000 };
-function stub() {
+function stub(delayClose = false) {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     kill: vi.fn(),
   });
+  if (!delayClose) child.kill.mockImplementation(() => child.emit('close', 0));
   vi.mocked(spawn).mockReturnValueOnce(/** @type {any} */ (child));
   const send = (/** @type {object} */ x) => child.stdout.write(JSON.stringify(x) + '\n');
   const ready = (rate = 24000) =>
@@ -50,12 +51,16 @@ test('reuses ref34, passes text only through stdin, changes retry seed and close
   expect(child.kill).toHaveBeenCalledOnce();
 });
 test('switching to Drama cancels old audio and repeats the whisper instruction', async () => {
-  const before = stub();
+  const before = stub(true);
   const first = englishTake(config, 'old', false, undefined, () => true);
   const next = stub();
   const second = englishTake(config, 'rest', true, undefined, () => true);
   await expect(first).rejects.toThrow('cancelled');
   expect(before.child.kill).toHaveBeenCalledOnce();
+  expect(spawn).toHaveBeenCalledTimes(1);
+  before.child.emit('close', 0);
+  await Promise.resolve();
+  expect(spawn).toHaveBeenCalledTimes(2);
   next.ready(44100);
   expect(JSON.parse(next.child.stdin.read())).toMatchObject({
     text: '[whispers] rest',
@@ -65,6 +70,41 @@ test('switching to Drama cancels old audio and repeats the whisper instruction',
   next.result();
   await expect(second).resolves.toMatchObject({ rate: 44100 });
 });
+test.each(['stop', 'stale', 'timeout', 'superseded'])(
+  'never overlaps a closing worker on %s',
+  async (reason) => {
+    vi.useFakeTimers();
+    const old = stub(true);
+    const first = englishTake(config, 'old', true, 1, () => true);
+    old.ready();
+    old.result();
+    await first;
+    let live = true;
+    const switching = englishTake(config, 'replacement', false, 1, () => live);
+    const rejected = expect(switching).rejects.toThrow(
+      reason === 'timeout' ? /timeout/ : /cancelled/
+    );
+    expect(spawn).toHaveBeenCalledTimes(1);
+    if (reason === 'stop') stopEnglish();
+    if (reason === 'stale') live = false;
+    if (reason === 'timeout') {
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(old.child.kill).toHaveBeenCalledWith('SIGKILL');
+      await rejected;
+    }
+    const latest =
+      reason === 'superseded' ? englishTake(config, 'latest', false, 1, () => true) : null;
+    const next = stub();
+    old.child.emit('close', 0);
+    await rejected;
+    if (latest) {
+      next.ready();
+      next.result();
+      await latest;
+    }
+    expect(spawn).toHaveBeenCalledTimes(latest ? 2 : 1);
+  }
+);
 test('stops promptly when a job is interrupted', async () => {
   vi.useFakeTimers();
   const { child } = stub();
