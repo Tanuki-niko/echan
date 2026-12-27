@@ -39,6 +39,57 @@ export function workerCommand(speech, whisper) {
   return [python, '-I', '-u', path.join(folder, 'kitten.py'), cache];
 }
 
+// Kitten's native English expression goes on the synthesis request alone.
+// Prefer neutral speech to guessing the mood of an ordinary technical line.
+/** @param {string} text */
+function kittenEmotion(text) {
+  const line = text.trim().toLowerCase().replaceAll('’', "'");
+  if (!line || line.startsWith('[')) return null;
+  if (/^(?:i'm sorry\b|sorry[,.! ]|unfortunately\b|bad news\b)/.test(line)) return 'sad';
+  if (/^(?:uh[ -]oh\b|oh no\b|i'm (?:worried|afraid)\b)/.test(line)) return 'nervous';
+  if (
+    /\b(?:take a break|rest your eyes|sleep well|sweet dreams|i'm (?:right )?here|i'll be (?:right )?here|i've got you|thank you|thanks for|don't worry)\b/.test(
+      line
+    )
+  )
+    return 'tender';
+  if (
+    /^(?:(?:oh,? )?wow\b|whoa\b|really\?!|wait,? what\b|that's (?:unexpected|surprising)\b)/.test(
+      line
+    )
+  )
+    return 'surprised';
+  if (
+    /^(?:let me (?:check|think|compare|look|investigate|take a (?:closer )?look)|i'm (?:checking|looking|comparing|investigating|trying|testing)|i wonder)\b/.test(
+      line
+    )
+  )
+    return 'contemplative';
+  if (/^i can't wait to\b/.test(line)) return 'excited';
+  // Don't celebrate questions, negated results or partial failures.
+  if (
+    line.includes('?') ||
+    /\b(?:no|none|neither|zero|0|not|never|nothing|unless|if|but|except|[a-z]+n't)\b/.test(line)
+  )
+    return null;
+  if (
+    /\b(?:tests?|build|checks?|deployment|install|update) (?:has |have )?(?:failed|broke|crashed)\b/.test(
+      line
+    )
+  )
+    return 'nervous';
+  if (/\b(?:failed|failure|failures|broken|error|errors)\b/.test(line)) return null;
+  if (/^(?:we did it|yay|hooray|it finally works)\b/.test(line)) return 'excited';
+  // Require a direct statement, not a quote, pending check or partial count.
+  if (
+    /^(?:good news|great news|nice work|great job|well done|welcome back|good morning|(?:all (?:the )?|both |the |our )?(?:[1-9]\d* )?(?:tests?|checks?|build) (?:all )?passed|(?:it|that) works now)\b/.test(
+      line
+    )
+  )
+    return 'joyful';
+  return null;
+}
+
 /** @typedef {{pcm:Buffer,rate:number}} Take */
 /** @typedef {{resolve:(a:Take)=>void,reject:(e:Error)=>void, request:string, chunks:Buffer[], bytes:number, timer:NodeJS.Timeout, watch:NodeJS.Timeout}} Pending */
 
@@ -100,13 +151,19 @@ class Worker {
       (take) => {
         if (this.pending === p) this.finish(p, take);
       },
-      () => this.stop('synthesis failed')
+      () => {
+        if (this.pending === p) this.stop('synthesis failed');
+      }
     );
+  }
+  armIdle() {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.stop(), this.keepAliveMs);
   }
   /** @param {Pending} p @param {Take} take */
   finish(p, take) {
     this.clear();
-    this.idle = setTimeout(() => this.stop(), this.keepAliveMs);
+    this.armIdle();
     p.resolve(take);
   }
   // The single Kitten pipe returns requests in order. If a new reply
@@ -115,12 +172,14 @@ class Worker {
   supersede() {
     this.pending?.reject(new Error(this.label + ': cancelled'));
     this.clear();
-    this.draining = this.rate !== 0;
+    if (this.vox) {
+      this.vox.controller.abort();
+      this.vox.controller = new AbortController();
+    } else this.draining = this.rate !== 0;
   }
   /** @param {string} line */
   receive(line) {
     const p = this.pending;
-    if (!p) return;
     try {
       const message = JSON.parse(line);
       if (message.type === 'ready') {
@@ -134,7 +193,9 @@ class Worker {
         )
           return this.stop('unsupported worker');
         this.rate = rate;
-        this.child.stdin.write(p.request);
+        if (p) this.child.stdin.write(p.request);
+      } else if (!p) {
+        if (message.type !== 'progress') this.stop('unexpected worker response');
       } else if (message.type === 'chunk') {
         if (this.draining) return;
         const pcm = Buffer.from(message.pcm, 'base64');
@@ -219,28 +280,53 @@ class Worker {
 /** @type {Worker|undefined} */
 let worker;
 let generation = 0;
+/** Load the selected conversation model while the agent is working.
+ * No prompt or dummy utterance enters the worker. Never interrupt playback.
+ * @param {{language:string,speech:string,progress?:{enabled:boolean}}} config */
+export async function warmVoice(config) {
+  if ((config.language !== 'en' && config.language !== 'zh') || worker?.pending) return;
+  const zh = config.language === 'zh';
+  const command = zh ? voxCommand() : workerCommand(config.speech, false);
+  // A previous language or whisper model must release the GPU first.
+  // A real request or a stop during shutdown supersedes this preload.
+  if (worker && (worker.closed || worker.command.join('\0') !== command.join('\0'))) {
+    const ticket = ++generation;
+    worker.stop();
+    if (worker) await worker.waitForClose(5000);
+    if (ticket !== generation) return;
+  }
+  worker ??= new Worker(command, zh);
+  worker.keepAliveMs = config.progress?.enabled ? progressIdleMs : idleMs;
+  worker.armIdle();
+}
+
 export function stopEnglish() {
   generation++;
   worker?.stop();
 }
 
 /**
- * @param {Pick<import('./config.js').VoiceConfig,'speech'|'synthTimeoutMs'> & {language?:string,progress?:{enabled:boolean}}} config
+ * @param {Pick<import('./config.js').VoiceConfig,'speech'|'synthTimeoutMs'> & {language?:string,progress?:{enabled:boolean},style?:object|null}} config
  * @param {string} text @param {boolean} whisper @param {number|undefined} seed
  * @param {()=>boolean} alive
+ * @param {boolean} [automatic] Automatic speech can use local tone and faster decoding.
  * @returns {Promise<Take>}
  */
-export async function englishTake(config, text, whisper, seed, alive) {
+export async function englishTake(config, text, whisper, seed, alive, automatic = false) {
   if (!alive()) throw Error('cancelled');
+  // Both local voices can pronounce full-width digits as unrelated
+  // symbols. Fold numeric glyphs only, leaving the displayed line intact.
+  text = text.replace(/[０-９％＋－．℃℉]|(?<=°)[ＣＦ]/gu, (ch) => ch.normalize('NFKC'));
   const mandarin = config.language === 'zh';
-  const input = mandarin ? voxInput(text, whisper, seed) : null;
+  const autoStyle = automatic && config.style !== null;
+  const input = mandarin ? voxInput(text, whisper, seed, autoStyle) : null;
   const command = mandarin ? voxCommand() : workerCommand(config.speech, whisper);
   const ticket = ++generation;
   const kitten = !mandarin && !whisper;
   if (
     worker &&
     !worker.closed &&
-    kitten &&
+    (kitten || mandarin) &&
     worker.pending &&
     worker.command.join('\0') === command.join('\0')
   ) {
@@ -254,12 +340,21 @@ export async function englishTake(config, text, whisper, seed, alive) {
     if (ticket !== generation || !alive()) throw Error('cancelled');
   }
   worker ??= new Worker(command, mandarin);
-  worker.keepAliveMs = kitten && config.progress?.enabled ? progressIdleMs : idleMs;
+  worker.keepAliveMs = (kitten || mandarin) && config.progress?.enabled ? progressIdleMs : idleMs;
   if (input) return worker.render(input, config.synthTimeoutMs, alive);
+  // Kitten can add or lose zeros on ungrouped large counts. Only
+  // group ordinary quantities before a word, preserving codes and IDs.
+  if (kitten && automatic)
+    text = text.replace(/(?<![\w#.,-])[1-9]\d{4,11}(?=\s+[a-z])/gi, (n) =>
+      Number(n).toLocaleString('en-US')
+    );
+  const emotion = kitten && autoStyle ? kittenEmotion(text) : null;
   const request = {
     type: 'synthesize',
     id: 'take',
-    text: whisper ? '[whispers] ' + text : text,
+    text: whisper ? '[whispers] ' + text : emotion ? '[' + emotion + '] ' + text : text,
+    ...(emotion && { expressive: seed === undefined }),
+    ...(kitten && automatic && seed === undefined && { fast: true }),
     voice: 'echan',
     seed: seed ?? (whisper ? 42 : 13),
   };
@@ -272,6 +367,6 @@ export async function englishTake(config, text, whisper, seed, alive) {
     // Failure came from the discarded line. Retry only if this request
     // was never sent and has not itself been stopped or replaced.
     if (!active.draining || ticket !== generation || !alive()) throw error;
-    return englishTake(config, text, whisper, seed, alive);
+    return englishTake(config, text, whisper, seed, alive, automatic);
   }
 }

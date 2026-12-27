@@ -31,7 +31,7 @@ import {
   scriptRequests,
   V5_SCOPED_TAGS,
 } from './speech.js';
-import { simplifyMandarin } from './vox.js';
+import { checkMandarin } from './mandarin-asr.js';
 import { englishWords, figures } from './english-asr.js';
 import { englishTake, stopEnglish } from './english.js';
 import { pickTags, rulesTag } from './tag.js';
@@ -284,7 +284,7 @@ function englishSentences(input) {
 
 /**
  * Start playback while the rest of an automatic reply is still rendering.
- * Split only at a complete sentence. Avoid tiny prompts that destabilize Kitten.
+ * Prefer complete sentences. Avoid tiny prompts that destabilize Kitten.
  * @param {string[]} requests @param {number} target
  */
 function firstEnglishSentence(requests, target) {
@@ -295,6 +295,12 @@ function firstEnglishSentence(requests, target) {
   // Avoid a cut after an initial, while QA still verifies "plan B."
   while ((head.length < 16 || /\b[a-z]\.$/i.test(head)) && sentences.length)
     head += ' ' + sentences.shift();
+  // A full English sentence can take several seconds. For long compound
+  // sentences, start at a natural pause, never inside a number or a list.
+  const clause =
+    head.length >= 68 &&
+    head.match(/^(.{22,64}?,)\s+((?:and|but|so|while|then|because|yet)\s+.{14,})$/i);
+  if (clause) return [clause[1], [clause[2], ...sentences].join(' '), ...requests.slice(1)];
   const rest = sentences.join(' ');
   return rest.length >= 12 ? [head, rest, ...requests.slice(1)] : requests;
 }
@@ -330,24 +336,7 @@ export function heardCoverage(input, heard) {
 /** Compare Chinese in a common script, keeping the original text for display.
  * @param {string} input @param {string} heard @param {number} minCoverage */
 export function heardMandarin(input, heard, minCoverage) {
-  const clean = (/** @type {string} */ text) => spokenChars(simplifyMandarin(text)).toLowerCase();
-  // ASR often writes a spoken sentence-final 了 as 啦. Keep both
-  // characters of each ending and require them in sentence order.
-  const got = clean(heard);
-  if (!got || got.length < clean(input).length * minCoverage) return false;
-  let offset = 0;
-  for (const sentence of input.replace(UNSPOKEN, '').split(/[。！？!?]/u)) {
-    const end = clean(sentence).match(/\p{Script=Han}{1,2}$/u)?.[0];
-    if (!end) continue;
-    let pos = got.indexOf(end, offset);
-    if (end.endsWith('了')) {
-      const alt = got.indexOf(end.slice(0, -1) + '啦', offset);
-      if (alt !== -1 && (pos === -1 || alt < pos)) pos = alt;
-    }
-    if (pos < 0) return false;
-    offset = pos + end.length;
-  }
-  return true;
+  return checkMandarin(input.replace(UNSPOKEN, ''), heard.replace(UNSPOKEN, ''), minCoverage);
 }
 
 /**
@@ -427,6 +416,7 @@ function scoreTake(input, take, cut, heard, heardOk) {
  *   verifyTakes: boolean,
  *   english?: boolean,
  *   mandarin?: boolean,
+ *   automaticEnglish?: boolean,
  *   tailCheck?: boolean,
  *   asrMinCoverage?: number,
  *   transcribe?: (pcm: Buffer, rate: number) => Promise<string | null>,
@@ -434,6 +424,17 @@ function scoreTake(input, take, cut, heard, heardOk) {
  *   log?: (line: string) => void,
  * }} SpeakDeps
  */
+
+// Vox can occasionally produce long near-silence with a few isolated clicks.
+// Require at least 10 ms of samples above the same floor used for trimming.
+/** @param {Buffer} pcm @param {number} rate */
+function audible(pcm, rate) {
+  let loud = 0;
+  for (let i = 0; i + 1 < pcm.length; i += 2) {
+    if (Math.abs(pcm.readInt16LE(i)) >= 120 && ++loud >= rate / 100) return true;
+  }
+  return false;
+}
 
 /**
  * Make one request, check every attempt (including the final retry), split
@@ -444,7 +445,7 @@ function scoreTake(input, take, cut, heard, heardOk) {
  * @param {SpeakDeps} deps
  * @param {(line: string) => void} log
  */
-async function speakOne(text, tag, deps, log) {
+async function speakOne(text, tag, deps, log, splitRetry = false) {
   const input = (tag ?? '') + text;
   const alive = deps.isAlive ?? (() => true);
   if (!alive()) return;
@@ -456,10 +457,14 @@ async function speakOne(text, tag, deps, log) {
 
   for (let attempt = 0; attempt <= (deps.verifyTakes ? MAX_RETRIES : 0); attempt++) {
     if (!alive()) return;
-    const seed = attempt === 0 ? undefined : Math.floor(Math.random() * 2 ** 31);
+    const seed = attempt === 0 && !splitRetry ? undefined : Math.floor(Math.random() * 2 ** 31);
     const take = await deps.synth(input, seed);
     if (!alive()) return;
 
+    if (deps.mandarin && !audible(take.pcm, take.rate)) {
+      log('silent Mandarin take, attempt ' + (attempt + 1));
+      continue;
+    }
     if (!deps.verifyTakes) {
       bestTake = take;
       break;
@@ -506,14 +511,17 @@ async function speakOne(text, tag, deps, log) {
       if (pieces) {
         for (const piece of pieces) {
           if (!alive()) return;
-          await speakOne(piece, tag, deps, log);
+          // Remade Kitten sentences are still retries. Supplying a seed
+          // selects stable sampling and bypasses accelerated decoding.
+          await speakOne(piece, tag, deps, log, deps.automaticEnglish);
         }
         return;
       }
     }
   }
 
-  if (!bestTake || !alive()) return;
+  if (!alive()) return;
+  if (!bestTake) throw Error('no audible take');
   const audio = fadeMs > 0 ? polishPcm(bestTake.pcm, bestTake.rate, fadeMs) : bestTake.pcm;
   if (!audio.length) throw new Error('engine returned empty audio');
   // The line (with its tag) starts where this take starts: the avatar shows it then.
@@ -1052,7 +1060,8 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
           explicit && job.tags?.[0] ? input.replace(LEADING_TAG, '') : input,
           job.tags?.[0] === '[囁き]',
           seed,
-          isAlive
+          isAlive,
+          !explicit
         )
       : synthesize(
           config.port,
@@ -1064,7 +1073,7 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
           config,
           explicit ? { freeTags: true } : undefined
         );
-  const quickProgress = config.language === 'en' && job.progress && !explicit;
+  const quickProgress = direct && job.progress && !explicit;
   const transcribe =
     config.asr && !quickProgress
       ? (/** @type {Buffer} */ pcm, /** @type {number} */ rate) =>
@@ -1080,6 +1089,7 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
     verifyTakes: config.verifyTakes,
     english: config.language === 'en',
     mandarin: config.language === 'zh',
+    automaticEnglish: config.language === 'en' && !explicit,
     tailCheck: !direct && config.engine === 'irodori',
     asrMinCoverage: config.asrMinCoverage,
     isAlive,
@@ -1089,10 +1099,15 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
   try {
     if (direct) {
       // Read the selected language directly, without a Japanese rewrite.
-      const directLines =
-        config.language === 'en' && !explicit
-          ? firstEnglishSentence(requests, config.firstChunkChars)
-          : requests;
+      let directLines = requests;
+      if (!explicit && config.firstChunkChars > 0) {
+        if (config.language === 'en')
+          directLines = firstEnglishSentence(requests, config.firstChunkChars);
+        else {
+          const first = requests[0]?.match(/^(.{5,}?[。！？])(.{6,})$/u);
+          if (first) directLines = [first[1], first[2], ...requests.slice(1)];
+        }
+      }
       await speakAll(directLines, {
         ...common,
         tags: Promise.resolve({ tags: job.tags ?? [] }),

@@ -34,6 +34,7 @@ import {
 import { claimGeneration, stopRecorded } from './proc.js';
 import { toSpeech } from './speech.js';
 import { readJevKey, resolveTagger } from './tag.js';
+import { voxCommand } from './vox.js';
 import { kittenPaths, workerCommand } from './english.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -319,6 +320,17 @@ export async function stopEngineAndWait(config, stateDir, deps = {}) {
  * @returns {string[]}
  */
 export function statusLines(config, facts) {
+  if (config.language === 'en' || config.language === 'zh') {
+    const english = config.language === 'en';
+    return [
+      'language: ' + config.language,
+      english ? ENGLISH_ON : 'Mandarin: on (VoxCPM2, Sugar; [whisper] uses Air)',
+      'tagger: ' + (config.style ? 'local (automatic expression)' : 'off (style is null)'),
+      'speech.cpp: ' + (facts.up ? 'up' : 'down') + ' (port ' + config.port + ')',
+      'ASR: ' +
+        (config.verifyTakes && config.asr ? config.asr + ' (final and manual speech)' : 'off'),
+    ];
+  }
   let tagger = 'off (style is null)';
   if (config.style) {
     const used = resolveTagger(config.style, facts.key);
@@ -354,16 +366,10 @@ export function statusLines(config, facts) {
     `engine: ${facts.up ? 'up' : 'down'} (${engineMeta})`,
     `voice file: ${facts.voiceFile ? `${config.voice} (${config.voiceFile})` : 'missing (run voice.js make or voice.js import)'}`,
     `tagger: ${tagger}`,
-    ...(config.language === 'en'
-      ? [ENGLISH_ON]
-      : config.language === 'zh'
-        ? ['Mandarin: on (VoxCPM2, Sugar)']
-        : []),
   ];
 }
 
-const ENGLISH_ON =
-  'English: on (KittenTTS 2, Sweet Soft ref34, stable, seed 13; [whisper] uses Drama 3)';
+const ENGLISH_ON = 'English: on (KittenTTS 2, Sweet Soft ref34, seed 13; [whisper] uses Drama 3)';
 export const CANDIDATES = 6;
 
 /** `echan voice help`; docs/cli.md is generated from it (pnpm docs:cli). */
@@ -1631,12 +1637,32 @@ async function main() {
   }
   if (command === 'status') {
     const key =
-      config.style?.tagger === 'jev' || config.style?.tagger === undefined ? readJevKey() : null;
+      config.language === 'ja' &&
+      (config.style?.tagger === 'jev' || config.style?.tagger === undefined)
+        ? readJevKey()
+        : null;
     const lines = statusLines(config, {
       up: await engineUp(config.port),
       key,
       voiceFile: fs.existsSync(config.voiceFile),
     });
+    if (config.language === 'en') {
+      const { python, cache } = kittenPaths();
+      if ((path.isAbsolute(python) && !fs.existsSync(python)) || !fs.existsSync(cache)) {
+        lines.push(
+          "Setup needed: check Kitten Python and cache with 'voice english'. See docs/voice.md."
+        );
+      }
+    } else if (config.language === 'zh') {
+      const [server, , model, , projector] = voxCommand();
+      if (
+        (path.isAbsolute(server) && !fs.existsSync(server)) ||
+        !fs.existsSync(model) ||
+        !fs.existsSync(projector)
+      ) {
+        lines.push('Setup needed: check ECHAN_VOX_SERVER and ECHAN_VOX_DIR. See docs/voice.md.');
+      }
+    }
     console.log(lines.join('\n'));
     return 0;
   }

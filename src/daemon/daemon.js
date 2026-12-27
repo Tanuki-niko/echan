@@ -12,7 +12,7 @@ import { bubbleLines, showLines, toolHook } from './avatar.js';
 import { toHookInput } from './events.js';
 import { createRunner } from './runner.js';
 import { displayLine, sayLine } from '../voice/say.js';
-import { stopEnglish } from '../voice/english.js';
+import { stopEnglish, warmVoice } from '../voice/english.js';
 import { redactReply, toSpeech } from '../voice/speech.js';
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
@@ -157,6 +157,26 @@ export function createDaemon(deps) {
     } catch (error) {
       log(`playback: ${error instanceof Error ? error.message : error}`);
       return false;
+    }
+    // Keep automatic text visible if an optional voice is unavailable.
+    // Don't display a second copy when audio has already started.
+    if (
+      !played &&
+      result === false &&
+      toApp &&
+      config.language !== 'ja' &&
+      !job.tags &&
+      (job.progress || job.reply)
+    ) {
+      const visible = () => {
+        const flags = deps.loadSwitches();
+        return ctx.isAlive() && !flags.control && flags.avatar && flags.bubble !== false;
+      };
+      if (visible())
+        await showLines(
+          job.requests.map((text) => ({ text, tag: null })),
+          { send: deps.app.send, isAlive: visible }
+        );
     }
     return ctx.isAlive() && played && result !== false;
   }
@@ -320,7 +340,7 @@ export function createDaemon(deps) {
       typeof switches.progress === 'boolean'
         ? switches.progress
         : Boolean(config.progress?.enabled);
-    if (early && (!progressOn || config.language !== 'en')) return;
+    if (early && (!progressOn || config.language === 'ja')) return;
     const effectiveConfig = {
       ...config,
       spoken: {
@@ -368,8 +388,8 @@ export function createDaemon(deps) {
         return;
       }
       if (switches.voice) {
-        // Kitten progress uses neither speech.cpp synthesis nor ASR.
-        const up = config.language === 'en' || (await replyEngine(effectiveConfig.port));
+        // English and Mandarin progress use neither speech.cpp synthesis nor ASR.
+        const up = config.language !== 'ja' || (await replyEngine(effectiveConfig.port));
         if (queuedApprovals || !active()) return;
         if (up) {
           writeState({ lastId: picked.key, lastAt: picked.now });
@@ -438,6 +458,18 @@ export function createDaemon(deps) {
      * @param {unknown} body
      */
     event(body) {
+      if (isObject(body) && body.event === 'warmup') {
+        try {
+          const flags = deps.loadSwitches();
+          if (flags.voice && !flags.control && !runner.busy) {
+            armIdle();
+            void warmVoice(deps.loadVoiceConfig()).catch(() => log('voice warmup unavailable'));
+          }
+        } catch {
+          log('voice warmup unavailable');
+        }
+        return { ok: true };
+      }
       const input = toHookInput(body);
       if (!input) return { ok: false, error: 'not a hook event' };
       const flags = deps.loadSwitches();
@@ -464,7 +496,7 @@ export function createDaemon(deps) {
           input.progressNote = null;
           if (flags.voice && flags.progress !== false) {
             try {
-              if (deps.loadVoiceConfig().language === 'en') input.progressNote = progressOf(input);
+              if (deps.loadVoiceConfig().language !== 'ja') input.progressNote = progressOf(input);
             } catch {
               log('codex pre_tool: progress unavailable');
             }

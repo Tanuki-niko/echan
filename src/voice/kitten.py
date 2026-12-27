@@ -34,6 +34,112 @@ def prepare(cache):
     hf_hub_download(repo_id=CHATTERBOX_REPO, filename=S3GEN_WEIGHTS, cache_dir=cache)
 
 
+def graph_decoder(torch, forward):
+    """Capture only repeated single-token passes, never the prompt or sampler."""
+    graph = None
+    steps = 0
+    fixed = output = None
+
+    def run(*args, **kw):
+        nonlocal graph, steps, fixed, output
+        steps += 1
+        # Warm up on the actual utterance. A second text chunk owns a new
+        # cache and must never replay a graph with the previous addresses.
+        if (steps <= 3 or kw["inputs_embeds"].shape[1] != 1 or
+                (fixed and kw["cache"] is not fixed["cache"])):
+            return forward(*args, **kw)
+        mask = kw["attention_mask"]["full_attention"]
+        if graph is None:
+            fixed = dict(kw, inputs_embeds=kw["inputs_embeds"].clone(),
+                         position_ids=kw["position_ids"].clone(),
+                         attention_mask={"full_attention": mask.clone()})
+            graph = torch.cuda.CUDAGraph()
+            graph.capture_begin()
+            try:
+                output = forward(**fixed)
+            finally:
+                graph.capture_end()
+        else:
+            fixed["inputs_embeds"].copy_(kw["inputs_embeds"])
+            fixed["position_ids"].copy_(kw["position_ids"])
+            fixed["attention_mask"]["full_attention"].copy_(mask)
+        graph.replay()
+        return output
+
+    return run
+
+
+@contextlib.contextmanager
+def fast_decode(torch, lm):
+    # The cache and all its addresses live for a single generate() call.
+    # Keep the Kitten speaker hook, prefill, sampling and vocoder intact.
+    decoder = lm.model
+    config = lm.generation_config
+    cache, compile_off = config.cache_implementation, config.disable_compile
+    previous = torch.cuda.current_stream()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(previous)
+    decoder.forward = graph_decoder(torch, decoder.forward)
+    try:
+        with torch.cuda.stream(stream):
+            config.cache_implementation = "static"
+            config.disable_compile = True
+            yield
+    finally:
+        del decoder.forward
+        config.cache_implementation, config.disable_compile = cache, compile_off
+        previous.wait_stream(stream)
+
+
+def accelerator(model, torch):
+    # This adapter depends on the tested Qwen3 static-cache and mask layout.
+    # Other installs keep using Kitten's ordinary public generation API.
+    if os.getenv("ECHAN_KITTEN_CUDA_GRAPH") == "0" or not str(model.device).startswith("cuda"):
+        return None
+    import transformers
+    from importlib.metadata import version
+
+    if (version("kittenml") == "0.9.9" and transformers.__version__ == "5.27.1"
+            and torch.__version__.split("+")[0] == "2.11.0"
+            and model.model.config.model_type == "qwen3"
+            and "forward" not in vars(model.model.model)):
+        return lambda: fast_decode(torch, model.model)
+    return None
+
+
+def synthesizer(model, accelerate):
+    import numpy as np
+
+    def synth(job):
+        nonlocal accelerate
+
+        def generate():
+            audio = model.generate(
+                job["text"],
+                reference=str(REFERENCE),
+                reference_text=TRANSCRIPT,
+                preset="expressive" if job.get("expressive") else "stable",
+                normalize=True,
+                advanced={"seed": job["seed"]},
+            )
+            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if not samples.size or not np.isfinite(samples).all():
+                raise ValueError("invalid audio")
+            return samples
+
+        if accelerate and job.get("fast"):
+            try:
+                with accelerate():
+                    return generate()
+            except Exception:
+                # An unsupported GPU or a failed capture must not lose the
+                # line. The context restored the original model and settings.
+                accelerate = None
+        return generate()
+
+    return synth
+
+
 def main():
     cache = str(Path(sys.argv[1]))
     if "--prepare" in sys.argv[2:]:
@@ -44,21 +150,16 @@ def main():
     from kittenml import KittenTTS
 
     model = KittenTTS(MODEL, weights="packed", cache_dir=cache)
-    send("ready", protocol=4, model={"sample_rate": model.sample_rate})
     with torch.inference_mode():
+        accelerate = accelerator(model, torch)
+        if accelerate:
+            # Compute only the bundled speaker conditioning during warmup.
+            model._speaker(None, str(REFERENCE), TRANSCRIPT)
+        synth = synthesizer(model, accelerate)
+        send("ready", protocol=4, model={"sample_rate": model.sample_rate})
         for line in sys.stdin.buffer:
             job = json.loads(line)
-            audio = model.generate(
-                job["text"],
-                reference=str(REFERENCE),
-                reference_text=TRANSCRIPT,
-                preset="stable",
-                normalize=True,
-                advanced={"seed": job["seed"]},
-            )
-            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
-            if not np.isfinite(samples).all() or not samples.size:
-                raise ValueError("invalid audio")
+            samples = synth(job)
             pcm = np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2")
             send("chunk", id=job["id"], pcm=base64.b64encode(pcm).decode("ascii"))
             send("end", id=job["id"], samples=pcm.size, stop="complete")

@@ -65,7 +65,7 @@ test.each(['en', 'zh'])(
     const text = '軟體更新完成了。Hello!';
     const synth = vi
       .spyOn(workers, 'englishTake')
-      .mockResolvedValue({ rate: 48000, pcm: Buffer.alloc(48000 * 8) });
+      .mockResolvedValue({ rate: 48000, pcm: Buffer.alloc(48000 * 8, 5) });
     const fetch = vi.fn(async () =>
       Response.json({ text: lang === 'zh' ? '软体更新完成了。Hello!' : text })
     );
@@ -150,4 +150,117 @@ test('Mandarin keeps spaces between English sentences in mixed text', () => {
   const text = '更新成功。Go now. Try later.';
   expect(toSpeech(text, cfg('zh'))).toEqual([text]);
   expect(sayLine(text, cfg('zh'))).toMatchObject({ requests: [text] });
+});
+test.each([
+  [
+    '現在氣溫是 5.4°C，濕度是 53%，今晚降雨機率是 0%。',
+    '现在气温是五点四摄氏度，湿度是百分之五十三，今晚降雨几率是百分之零。',
+  ],
+  ['我已經跑完 45 個測試。', '我已经跑完四十五个测试。'],
+  ['這次有四十五個測試。', '这次有四十五个测试。'],
+  ['總共有 10,000 個測試。', '总共有一万个测试。'],
+  ['總共有 12,345,678 筆資料。', '总共有一千二百三十四万五千六百七十八笔资料。'],
+  ['總共有 100,010,005 筆資料。', '总共有一亿零一万零五笔资料。'],
+  ['目前的編號為 12345。', '目前的编号为一二三四五。'],
+  ['請記住編號 0012345。', '请记住编号零零一二三四五。'],
+  ['現在氣溫是 5.4°C。', '現在氣溫是攝氏五點四度。'],
+  ['今天降到 -2°C。', '今天降到零下二攝氏度。'],
+  ['今天降到 -2°C。', '今天降到攝氏零下兩度。'],
+  ['現在是 50°F。', '現在是華氏五十度。'],
+  ['我先檢查一下這個檔案。', '我先检查下这个档案。'],
+  ['平均需要 250 毫秒。', '平均需要兩百五十毫秒。'],
+  ['還有 ２ 個測試。', '还有两个测试。'],
+  ['現在還有 2 個測試。', '现在还有两个测试。'],
+  ['剩餘 2 分鐘。', '剩余两分钟。'],
+  ['還需要 2 小時。', '还需要两个小时。'],
+  ['通過了 ４５ 個測試。', '通过了四十五个测试。'],
+  ['還有 32 GB。', '还有三十二 GB。'],
+  ['已經通過 100% 的測試。', '已经通过百分之百的测试。'],
+  ['不需要再安裝 Tailscale。', '不需要再安装 Tail Scale。'],
+  ['降到 -1.5°C。', '降到负一点五摄氏度。'],
+])('checks spoken Mandarin numbers in %s', (text, heard) => {
+  expect(heardMandarin(text, heard, 0.65)).toBe(true);
+  expect(heardMandarin(heard, text, 0.65)).toBe(true);
+});
+test.each([
+  ['濕度是 53%。', '濕度是百分之三十五。'],
+  ['今天通過了四十五個測試。', '今天通过了十五个测试。'],
+  ['剩餘兩分鐘。', '剩余三分钟。'],
+  ['這次是一萬個測試。', '这次是十万个测试。'],
+  ['剩餘 10,000 個測試。', '剩余一千个测试。'],
+  ['這次的編號是 01234。', '这次的编号是一二三四。'],
+  ['今天降到 -2°C。', '今天降到攝氏兩度。'],
+  ['現在氣溫是 5.4°C。', '現在氣溫是華氏五點四度。'],
+  ['今天通過了 ４５ 個測試。', '今天通过了十五个测试。'],
+  ['通過了四十五個測試。', '通过了 １５ 个测试。'],
+  ['完成了 ５０％ 的更新。', '完成了百分之五的更新。'],
+  ['剩餘 2 分鐘。', '剩余两秒钟。'],
+  ['今天通過了 45 個測試。', '今天通過了十五個測試。'],
+  ['請安裝 Tailscale。', '請安裝 Tail。'],
+  ['溫度是 5.4°C。', '溫度是五點四。'],
+  ['溫度是 5.4°C。', '溫度是五點四華氏度。'],
+  ['已經通過 10% 的測試。', '已經通過 10 的測試。'],
+  ['已經通過全部的測試。', '已經通過全部的。'],
+])('rejects an incomplete Mandarin reading of %s', (text, heard) =>
+  expect(heardMandarin(text, heard, 0.65)).toBe(false)
+);
+test('Mandarin progress skips transcription and recovers from silent audio without sending it to the player', async () => {
+  const voice = cfg('zh');
+  const text = '我先檢查一下設定。';
+  const asr = vi.fn();
+  vi.stubGlobal('fetch', asr);
+  const pcm = Buffer.alloc(48000 * 4, 5);
+  const synth = vi
+    .spyOn(workers, 'englishTake')
+    .mockResolvedValueOnce({ pcm: Buffer.alloc(48000 * 40), rate: 48000 })
+    .mockResolvedValue({ pcm, rate: 48000 });
+  const play = vi.fn(),
+    onLine = vi.fn();
+  await speakJob({ requests: [text], harness: 'codex', progress: true }, voice, {
+    play,
+    onLine,
+    log: vi.fn(),
+    isAlive: () => true,
+  });
+  expect(asr).not.toHaveBeenCalled();
+  expect(synth).toHaveBeenCalledTimes(2);
+  expect(synth.mock.calls[0][5]).toBe(true);
+  expect(onLine).toHaveBeenCalledWith(text);
+  expect(play).toHaveBeenCalledOnce();
+});
+test('rejects repeated silent Mandarin takes even with verification disabled', async () => {
+  const asr = vi.fn();
+  vi.stubGlobal('fetch', asr);
+  vi.spyOn(workers, 'englishTake').mockResolvedValue({
+    pcm: Buffer.alloc(48000 * 2, 0),
+    rate: 48000,
+  });
+  const play = vi.fn();
+  const result = await speakJob(
+    { requests: ['測試。'], harness: 'codex' },
+    { ...cfg('zh'), verifyTakes: false },
+    { play, log: vi.fn(), isAlive: () => true }
+  );
+  expect(result).toBe(false);
+  expect(play).not.toHaveBeenCalled();
+  expect(asr).not.toHaveBeenCalled();
+});
+test('automatic Mandarin final starts with the first complete sentence and verifies each take', async () => {
+  const parts = ['我先檢查一下設定。', '接著會重新跑一次測試。'];
+  const synth = vi
+    .spyOn(workers, 'englishTake')
+    .mockResolvedValue({ pcm: Buffer.alloc(48000 * 6, 7), rate: 48000 });
+  const heard = [...parts];
+  const asr = vi.fn(async () => Response.json({ text: heard.shift() }));
+  vi.stubGlobal('fetch', asr);
+  const onLine = vi.fn();
+  await speakJob({ requests: [parts.join('')], harness: 'codex' }, cfg('zh'), {
+    play: vi.fn(),
+    onLine,
+    log: vi.fn(),
+    isAlive: () => true,
+  });
+  expect(synth.mock.calls.map((c) => c[1])).toEqual(parts);
+  expect(onLine.mock.calls.flat()).toEqual(parts);
+  expect(asr).toHaveBeenCalledTimes(2);
 });

@@ -632,6 +632,21 @@ describe('startLocalTagger', () => {
 });
 
 describe('statusLines', () => {
+  test.each(['zh', 'en'])(
+    'reports the selected %s runtime and local expression rules without the Japanese tagger',
+    (lang) => {
+      const voice = loadConfig('stub', { read: () => JSON.stringify({ tts: { language: lang } }) });
+      const lines = statusLines(voice, { up: true, key: null, voiceFile: false }).join('\n');
+      expect(lines).toContain('language: ' + lang);
+      expect(lines).toContain('tagger: local');
+      expect(lines).toContain(lang === 'en' ? 'KittenTTS 2' : 'VoxCPM2');
+      expect(lines).not.toMatch(/jev|irodori|missing \(run voice.js make/i);
+      expect(
+        statusLines({ ...voice, style: null }, { up: true, key: null, voiceFile: false }).join('\n')
+      ).toContain('tagger: off');
+    }
+  );
+
   test('should say which tagger runs and whether a key was found, never the key', () => {
     const lines = statusLines(config, {
       up: true,

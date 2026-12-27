@@ -30,19 +30,42 @@ node cli/echan.js voice language ja    # return to Japanese
 
 Switching stops playback. It leaves the voice switch, Japanese model and voice
 settings alone. Prepare optional models separately. English and Mandarin read
-cleaned text directly up to the reply or progress limit, skipping the Japanese
-summarizer and style tagger. Keep speech.cpp running with Qwen3-ASR for take
-verification. For either language, `voice test` uses the daemon and needs voice on.
-Only one optional worker runs at a time. It loads on first use and exits on stop,
-model change or after one idle minute. With progress speech enabled, KittenTTS 2
-stays loaded for up to five idle minutes to avoid repeated cold starts.
+cleaned text up to the reply or progress limit. Local expression rules run
+without the Japanese writer or tagger. Both voices receive standard digits
+and percent signs for full-width numbers. For large counts, Kitten can
+use thousands separators while Vox reads the ungrouped digits. The bubble
+keeps the original text. Keep speech.cpp running for Qwen3-ASR
+verification of final and manual lines. `voice test` uses the daemon and needs
+voice on. `voice status` shows the active language, speaker and ASR settings.
+If the selected engine fails before playing any audio, the avatar can still
+show the cleaned automatic reply when the bubble is enabled.
+
+When automatic voice is on, the updated prompt hook sends an empty warm-up
+signal so Kitten or Vox can start loading while the agent works. It sends
+no prompt text. Refresh the installed hook if you use a copied Kyoten plugin.
+Only one optional voice model runs at a time. It exits on stop, model switch
+or after a minute idle. With progress enabled, Kitten and Vox stay warm
+for up to five idle minutes.
+
+Codex can begin speaking the latest progress note when a tool starts.
+The post-tool hook handles late notes. Both respect the same cooldown,
+deduplication and busy checks. English and Mandarin progress skip ASR
+and the speech.cpp probe, keeping duration checks. Final replies can
+interrupt progress. The first sentence of a longer automatic reply may
+play while the rest is generated. Long English sentences can also start
+at a comma before a connecting word such as "and" or "so".
 
 ### Experimental Mandarin
 
 Mandarin uses VoxCPM2 with the bundled Sugar and Air references. Traditional and
 Simplified text are both accepted. OpenCC converts Traditional characters
 for synthesis and transcript checks only. The bubble keeps the original script.
-Pronunciation can vary, especially for names and technical terms.
+Automatic replies use short local directions for celebration, concern,
+thoughtful progress, surprise and reassurance. Setting `tts.style` to
+`null` keeps the default Sugar delivery. Vox retries near-silent audio
+when verification is enabled. Pronunciation can vary for names and technical
+terms. The checker accepts common spoken forms of Arabic numerals,
+percentages and temperatures.
 
 1. Set up Japanese speech as described below. Install a llama.cpp build with
    VoxCPM2 support in `llama-server` (tested with b13494). Set `ECHAN_VOX_SERVER`
@@ -62,20 +85,28 @@ API key. The text and reference stay on the machine.
 
 ### Experimental English
 
-English uses **KittenTTS 2** with the Sweet Soft reference (`ref34`),
-the stable preset and seed 13 for the first take.
+English uses **KittenTTS 2** with the Sweet Soft reference (`ref34`)
+and seed 13 for the first take. For automatic replies and progress, local
+rules choose an expression for each spoken segment. For example, "We did it!"
+gets `[excited]`, "Let me check" gets `[contemplative]` and "Take a break" gets
+`[tender]`. No tagger service is called. Kitten receives the tag, while
+the bubble and ASR check use the original words.
 
-With voice and progress enabled, Codex can start speaking a completed
-English update when a tool starts. The post-tool hook picks up late notes.
-The same cooldown and deduplication apply to both. English progress skips
-ASR and the speech.cpp probe but retains duration checks. A final reply
-can interrupt an update. Kitten discards stale audio and reuses the loaded
-model. The first complete sentence of a longer automatic reply can play
-while the rest is generated.
+Tagged first takes use Kitten's expressive preset. Retries and routine
+statements use the stable preset. Setting `tts.style` to `null` disables automatic
+expression. Manual `say` lines, previews and approval prompts stay untagged
+by these rules.
 
 Final replies and manual speech still use ASR when enabled. For verification,
 E-chan compares common spoken forms of numbers, measurements, percentages
 and names such as Tailscale. The bubble keeps the original spelling.
+
+On the tested CUDA stack (KittenML 0.9.9, PyTorch 2.11.0, Transformers
+5.27.1), automatic first takes can replay the decoder with CUDA graphs.
+The static cache can change individual samples even with the same seed.
+Set `ECHAN_KITTEN_CUDA_GRAPH=0` before starting the daemon to opt out.
+Other versions, manual lines and retries use the ordinary Kitten decoder.
+A failed capture or invalid output also falls back to that decoder. This does not affect Japanese, Mandarin or Drama whispers.
 
 #### Setup
 
@@ -87,7 +118,7 @@ On Windows with an RTX 5090, the tested setup in PowerShell is
 $kitten = Join-Path $env:APPDATA 'echan\kitten'
 uv venv --python 3.12 "$kitten\venv"
 uv pip install --python "$kitten\venv\Scripts\python.exe" --index-url https://download.pytorch.org/whl/cu130 torch==2.11.0 torchaudio==2.11.0
-uv pip install --python "$kitten\venv\Scripts\python.exe" kittenml==0.9.9
+uv pip install --python "$kitten\venv\Scripts\python.exe" kittenml==0.9.9 transformers==5.27.1
 ```
 
 With a custom data folder, put `kitten/venv` under `ECHAN_HOME`. Alternatively,

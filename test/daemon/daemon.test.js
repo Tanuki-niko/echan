@@ -1,3 +1,4 @@
+import * as workers from '../../src/voice/english.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -931,7 +932,7 @@ describe('createDaemon', () => {
       const entered = Promise.withResolvers();
       const voice = {
         ...config,
-        language: /** @type {const} */ ('zh'),
+        language: /** @type {'ja'|'zh'} */ (kind === 'progress' ? 'ja' : 'zh'),
         progress: { ...config.progress, enabled: true },
       };
       let started = false;
@@ -1018,6 +1019,71 @@ describe('createDaemon', () => {
     daemon.event(event);
     await flush(daemon);
     expect(spoken).toEqual(['Checking the forecast.']);
+  });
+  it('starts Mandarin progress before the tool, skipping speech.cpp and preserving Traditional text', async () => {
+    const engineUp = vi.fn(async () => false);
+    const { daemon, spoken } = setup({
+      engineUp,
+      loadVoiceConfig: () => ({
+        ...config,
+        language: 'zh',
+        progress: { ...config.progress, enabled: true, cooldownMs: 0 },
+      }),
+      loadSwitches: () => ({ voice: true, avatar: true, progress: true }),
+    });
+    open.push(daemon);
+    const event = codexProgress('mandarin', '正在檢查軟體更新。');
+    daemon.event({ ...event, event: 'pre_tool' });
+    await flush(daemon);
+    expect(spoken).toEqual(['正在檢查軟體更新。']);
+    daemon.event(event);
+    await flush(daemon);
+    expect(spoken).toHaveLength(1);
+    expect(engineUp).not.toHaveBeenCalled();
+  });
+  it.each(['en', 'zh'])(
+    'keeps a redacted bubble if the %s voice cannot start',
+    async (language) => {
+      const { daemon, deps } = setup({
+        loadVoiceConfig: () => ({ ...config, language: /** @type {'en'|'zh'} */ (language) }),
+        loadSwitches: () => ({ voice: true, avatar: true, bubble: true }),
+        speak: async () => false,
+      });
+      open.push(daemon);
+      daemon.event(stop('Update completed. **API_KEY：** testvalue'));
+      await flush(daemon);
+      expect(deps.app.send).toHaveBeenCalledWith(
+        expect.objectContaining({ text: expect.stringContaining('Update completed.') })
+      );
+      expect(JSON.stringify(deps.app.send.mock.calls)).not.toContain('testvalue');
+    }
+  );
+  it('only warms the selected voice while automatic speech is on and idle', async () => {
+    const warm = vi.spyOn(workers, 'warmVoice').mockResolvedValue(undefined);
+    const flags = { voice: false, avatar: true, control: false };
+    const { daemon, spoken, deps } = setup({
+      loadSwitches: () => flags,
+      loadVoiceConfig: () => ({ ...config, language: 'en' }),
+    });
+    open.push(daemon);
+    const signal = { event: 'warmup', payload: {} };
+    try {
+      daemon.event(signal);
+      flags.voice = true;
+      flags.control = true;
+      daemon.event(signal);
+      expect(warm).not.toHaveBeenCalled();
+      flags.control = false;
+      expect(daemon.event(signal)).toEqual({ ok: true });
+      expect(warm).toHaveBeenCalledWith(expect.objectContaining({ language: 'en' }));
+      warm.mockRejectedValue(new Error('bad model'));
+      expect(daemon.event(signal)).toEqual({ ok: true });
+      await flush(daemon);
+      expect(spoken).toEqual([]);
+      expect(deps.app.send).not.toHaveBeenCalled();
+    } finally {
+      warm.mockRestore();
+    }
   });
   it('starts English Codex progress before the tool, deduplicates after, and needs no speech.cpp probe', async () => {
     const engineUp = vi.fn(async () => false);

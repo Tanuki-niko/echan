@@ -16,6 +16,7 @@ export default defineConfig({
         'src/voice/hook.js',
         'src/voice/english.js',
         'src/voice/english-asr.js',
+        'src/voice/mandarin-asr.js',
         'src/voice/vox.js',
         'src/voice/dsh*.js',
         'src/voice/writer.js',

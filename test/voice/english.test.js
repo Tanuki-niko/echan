@@ -500,6 +500,47 @@ describe('opt-in English', () => {
       expect(asr).toHaveBeenCalledTimes(progress ? 0 : 2);
     }
   );
+  test.each([true, false])(
+    'starts a long English line at a clause break for progress=%s',
+    async (progress) => {
+      const parts = [
+        'I checked the English and Mandarin speech settings,',
+        'and both voices are working now.',
+      ];
+      const input = parts.join(' ');
+      const spoken = [...parts];
+      const synth = vi
+        .spyOn(workers, 'englishTake')
+        .mockResolvedValue({ pcm: Buffer.alloc(48000 * 7), rate: 24000 });
+      const asr = vi.fn(async () => Response.json({ text: spoken.shift() }));
+      vi.stubGlobal('fetch', asr);
+      const onLine = vi.fn();
+      await speakJob({ requests: [input], progress, harness: 'codex' }, config(), {
+        play: vi.fn(),
+        onLine,
+        isAlive: () => true,
+        log: vi.fn(),
+      });
+      expect(synth.mock.calls.map((c) => c[1])).toEqual(parts);
+      expect(onLine.mock.calls.map((c) => c[0]).join(' ')).toBe(input);
+      expect(asr).toHaveBeenCalledTimes(progress ? 0 : 2);
+    }
+  );
+  test.each([
+    'I compared all of the 1,234 records, including rows from the previous monthly release.',
+    'I looked for updates to the English voice, and found none.',
+    'I compared all of the languages in the settings, the menu, and the previews.',
+  ])('avoids unnatural clause breaks in %s', async (text) => {
+    const synth = vi
+      .spyOn(workers, 'englishTake')
+      .mockResolvedValue({ pcm: Buffer.alloc(48000 * 7), rate: 24000 });
+    await speakJob({ requests: [text], progress: true, harness: 'codex' }, config(), {
+      play: vi.fn(),
+      isAlive: () => true,
+      log: vi.fn(),
+    });
+    expect(synth.mock.calls.map((c) => c[1])).toEqual([text]);
+  });
   test('checks duration even for English progress and stops before a superseded second part', async () => {
     let live = true;
     const asr = vi.fn();
@@ -616,7 +657,8 @@ describe('opt-in English', () => {
           part,
           whisper,
           undefined,
-          expect.any(Function)
+          expect.any(Function),
+          !whisper
         );
       expect(play).toHaveBeenCalledTimes(parts.length);
       expect(fetch).toHaveBeenCalledTimes(parts.length);

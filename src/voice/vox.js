@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 
 /** @type {((s:string)=>string)|undefined} */
 let toSimplified;
-/** @param {string} text */
+/** @param {string} text @returns {string} */
 export function simplifyMandarin(text) {
   // Defer dictionary loading until zh speech or QA actually needs it.
   const convert = (toSimplified ??= createRequire(import.meta.url)('opencc-js/t2cn').Converter({
@@ -57,11 +57,42 @@ export function voxCommand() {
 
 const soft = '(甜美轻柔的少女音，微笑着，语气亲切自然，语速稍慢)';
 const whisper = '(whispers with a cute, shy smile)';
+/** Select a short local direction from the normalized spoken line.
+ * @param {string} line */
+function mandarinStyle(line) {
+  if (/^(?:抱歉|对不起|很遗憾)|(?:失败了|出错了|没通过|没有通过)/.test(line))
+    return '(甜美轻柔的少女音，语气有些担心，轻声认真地说)';
+  if (/^(?:咦|哇|没想到|真的吗)/.test(line)) return '(甜美可爱的少女音，轻轻惊讶，语调微微上扬)';
+  if (/辛苦了|休息一下|别担心|没关系|晚安|谢谢你/.test(line))
+    return '(甜美轻柔的少女音，温柔地安慰，带着浅浅的笑意)';
+  if (
+    /^(?:我先|我来|我正在|正在|让我|我再)(?:帮你)?(?:看|检查|测试|确认|比较|想|试|查|找|跑|验证)/.test(
+      line
+    )
+  )
+    return '(清甜的少女音，像在一边思考一边轻声说话，自然亲切)';
+  if (
+    !/[?？没不未但只仅]|失败|错误|并非|是否|能否|如果|可能|假如|也许|部分/.test(line) &&
+    !/(?<![\d.])0+(?!\d)|零\s*(?:项|个|条|次|场|测试|检查)/.test(line) &&
+    /好消息|成功了|(?:都|全部|已经)通过|搞定了|完成啦/.test(line)
+  )
+    return '(清甜可爱的少女音，开心地微笑，语调轻快活泼)';
+  return soft;
+}
 /** @param {string} text @param {boolean} quiet @param {number|undefined} seed */
-export function voxInput(text, quiet, seed) {
+export function voxInput(text, quiet, seed, autoStyle = false) {
+  // Vox can drop a zero at a thousands separator or misread a
+  // negative temperature. Leave punctuation between clauses intact.
+  const line = simplifyMandarin(text)
+    .replace(/(?<=\d),(?=\d{3}\b)/g, '')
+    .replace(
+      /(?<!\w)[−-](\d+(?:\.\d+)?)\s*°\s*([cf])\b/gi,
+      (_, n, unit) => '负' + n + (unit.toLowerCase() === 'c' ? '摄氏度' : '华氏度')
+    );
+  const direction = quiet ? whisper : autoStyle ? mandarinStyle(line) : soft;
   return JSON.stringify({
     quiet,
-    input: (quiet ? whisper : soft) + simplifyMandarin(text),
+    input: direction + line,
     seed: seed ?? (quiet ? 13 : 42),
     temperature: 0.85,
     n_predict: 256,
