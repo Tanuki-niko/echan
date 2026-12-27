@@ -385,6 +385,61 @@ describe('opt-in English', () => {
       toSpeech('word '.repeat(100), { ...config(), maxChars: 80 }).join(' ').length
     ).toBeLessThanOrEqual(80);
   });
+  test('keeps the explanation after a short English progress opener and starts on the opener', async () => {
+    const sentences = [
+      'Yes, that can happen.',
+      'English progress reads a shortened version of my update directly, and it has a separate length limit from final replies.',
+      'I’ll check your actual settings and how much of my last update made it through.',
+    ];
+    const text = sentences.join(' ');
+    const voice = loadConfig('stub', {
+      read: () => JSON.stringify({ progress: true, tts: { language: 'en', gapMs: 0, fadeMs: 0 } }),
+    });
+    const picked = selectProgress(
+      { harness: 'codex', event: 'pre_tool', progressNote: { id: 'note', text } },
+      voice,
+      { isPlaying: () => false, readState: () => ({}) }
+    );
+    expect(picked.ok).toBe(true);
+    if (!picked.ok) return;
+    expect(picked.requests.join(' ')).toBe(text);
+    expect(picked.requests.every((part) => part.length <= 140)).toBe(true);
+    /** @type {string[]} */ const events = [];
+    vi.spyOn(workers, 'englishTake').mockImplementation(async (_, input) => {
+      events.push(input);
+      return { pcm: Buffer.alloc(48000 * 10), rate: 24000 };
+    });
+    await speakJob({ requests: picked.requests, harness: 'codex', progress: true }, voice, {
+      play: () => events.push('played'),
+      isAlive: () => true,
+      log: vi.fn(),
+    });
+    expect(events).toEqual(sentences.flatMap((s) => [s, 'played']));
+  });
+  test('raises only the default English progress budget and honors explicit overrides', () => {
+    const read = (/** @type {object} */ tts) =>
+      loadConfig('stub', { read: () => JSON.stringify({ progress: true, tts }) });
+    expect(config().progress.maxChars).toBe(300);
+    expect(read({ language: 'en' }).progress.maxChars).toBe(300);
+    expect(read({ language: 'en', progress: { maxChars: 140 } }).progress.maxChars).toBe(140);
+    expect(read({ language: 'en', progress: { maxChars: 0 } }).progress.maxChars).toBe(0);
+    for (const language of ['ja', 'zh']) {
+      expect(read({ language, english: true }).progress.maxChars).toBe(140);
+    }
+    const voice = read({ language: 'en' });
+    const picked = selectProgress(
+      {
+        harness: 'dsh',
+        event: 'post_tool',
+        raw: { last_assistant_message: 'The next check is running. '.repeat(40) },
+      },
+      voice,
+      { isPlaying: () => false, readState: () => ({}) }
+    );
+    expect(picked.ok && picked.requests.join(' ').length).toBeGreaterThan(260);
+    expect(picked.ok && picked.requests.join(' ').length).toBeLessThanOrEqual(300);
+    expect(voice.maxChars).toBe(600);
+  });
   test('also handles progress and dialogue without Japanese rewrites', async () => {
     const picked = selectProgress(
       { harness: 'dsh', event: 'post_tool', raw: { last_assistant_message: line } },

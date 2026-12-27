@@ -534,6 +534,10 @@ export function loadConfig(configFile, options = {}) {
     spoken,
     progress,
   };
+  // Allow room for the explanation after a short English opener. This
+  // budget spans multiple takes, so the first one can still play early.
+  if (config.language === 'en' && typeof tuning.maxChars !== 'number')
+    config.progress.maxChars = 300;
   if (/** @type {unknown} */ (config.asr) === false) config.asr = null;
   if (config.jev === false && config.style && (config.style.tagger ?? 'jev') === 'jev') {
     config.style = { ...config.style, tagger: 'agent' };

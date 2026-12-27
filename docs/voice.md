@@ -48,7 +48,11 @@ or after a minute idle. With progress enabled, Kitten and Vox stay warm
 for up to five idle minutes.
 
 Codex can begin speaking the latest progress note when a tool starts.
-The post-tool hook handles late notes. Both respect the same cooldown,
+The post-tool hook handles late notes. English progress can use up to
+300 characters by default, split into takes of up to 140 characters.
+Japanese and Mandarin keep the 140-character progress budget. Set
+`tts.progress.maxChars` to override the total for the selected language.
+Both hooks respect the same cooldown,
 deduplication and busy checks. English and Mandarin progress skip ASR
 and the speech.cpp probe, keeping duration checks. Final replies can
 interrupt progress. The first sentence of a longer automatic reply may
@@ -191,7 +195,7 @@ overwrites the imported voice library or the Japanese speaker selection.
 flowchart TD
     A["Stop hook (final reply)"] --> B["hooks/echan/hook.js (~60 ms, fail-open) -> daemon"]
     A2["PostToolUse / PostInvocation (optional progress: true)"] --> B2["Dedup step/uuid + cooldown + skip-while-playing"]
-    B2 -- "New progress note" --> E2["toSpeech() <= 140ch (+ raw note when jev: false)"] --> F
+    B2 -- "New progress note" --> E2["toSpeech() within progress budget (+ raw note when jev: false)"] --> F
     A3["PermissionRequest (Claude Code / Codex) or DSH approval/request"] --> E3["approvalLine(): fixed line by tool kind and harness"]
     E3 --> A4["Untagged speech or the complete line in the dialogue box"]
     B --> C{"Engine up & >= 20% Japanese?"}
@@ -598,7 +602,7 @@ resolve under `src/voice/`.
 | `spoken.writer`                              | `"agent"`                                                                                                | Summarizer backend: `"agent"` (follows harness), `"agy"` (Antigravity CLI `stream-json`), or `"local"` (`llama-server`)                                                                                                                                                                                                                                                           |
 | `spoken.byHarness`                           | `{}`                                                                                                     | Summary model or headless writer by source CLI (see below)                                                                                                                                                                                                                                                                                                                        |
 | `spoken.minChars` / `maxChars` / `timeoutMs` | `200` / `200` / `20000`                                                                                  | Long-reply threshold, target length, and writer timeout                                                                                                                                                                                                                                                                                                                           |
-| `progress` (top-level) / `tts.progress`      | `false` / `{ cooldownMs: 4000, skipWhilePlaying: true, maxChars: 140 }`                                  | Top-level `"progress": true` enables opt-in mid-task progress notes (`PostToolUse` / `PostInvocation`) for voice and/or speech bubble; `tts.progress` tunes cooldown, `skipWhilePlaying`, and `maxChars`                                                                                                                                                                          |
+| `progress` (top-level) / `tts.progress`      | `false` / `{ cooldownMs: 4000, skipWhilePlaying: true, maxChars: 140 }` (English uses 300)               | Top-level `"progress": true` enables opt-in mid-task progress notes (`PostToolUse` / `PostInvocation`) for voice and/or speech bubble; `tts.progress` tunes cooldown, `skipWhilePlaying`, and `maxChars`                                                                                                                                                                          |
 | `style.tagger`                               | `"jev"`                                                                                                  | `"jev"`, `"agent"`, `"agy"`, `"local"`, or `"rules"` (`style: null` disables tags)                                                                                                                                                                                                                                                                                                |
 | `style.speaker` / `tags` / `rules`           | See `config.js`                                                                                          | Persona description, allowed Drama `[tags]` with `covers`/`not` criteria, and regex fallback rules                                                                                                                                                                                                                                                                                |
 | `style.firstWaitMs` / `timeoutMs`            | `1000` / `10000`                                                                                         | Wait budget before request 1 falls back to rules; overall tagger timeout                                                                                                                                                                                                                                                                                                          |
