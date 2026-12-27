@@ -10,7 +10,7 @@
   tempo máximo para não virar minutos de respiração. Roda na placa de vídeo (`"device": "Vulkan0"`).
 - **Balão em português ou inglês** (`tts.textLanguage`: `pt` ou `en`), também com a voz japonesa:
   nesse caso ela fala em japonês e o balão mostra a tradução de cada frase enquanto ela fala.
-- **Nome do projeto no balão**, como `【divebound】`, para saber de qual sessão veio a fala.
+- **Nome do projeto no balão**, como `【e-chan project】`, para saber de qual sessão veio a fala.
 - **`echan say --show "<texto>"`:** fala uma frase e mostra outro texto no balão.
 - **Linux:** os cliques no avatar funcionam (no Linux o Electron não repassa o mouse em janelas
   "atravessáveis").
