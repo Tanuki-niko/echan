@@ -249,6 +249,18 @@ export const IRODORI_DEFAULTS = {
 export const VOICE_LANGUAGES = { ja: '日本語', en: 'English', zh: '中文（普通話）' };
 /** @typedef {keyof typeof VOICE_LANGUAGES} VoiceLanguage */
 
+// Names shared by voice status and both native menus. Whisper routes
+// are selected by a manual cue, never by the Japanese preset controls.
+export const FIXED_VOICES = {
+  en: {
+    model: 'KittenTTS 2',
+    voice: 'Sweet Soft',
+    whisperModel: 'Drama 3',
+    whisperVoice: 'Night Train',
+  },
+  zh: { model: 'VoxCPM2', voice: 'Sugar', whisperModel: 'VoxCPM2', whisperVoice: 'Air' },
+};
+
 export const DEFAULTS = {
   language: /** @type {VoiceLanguage} */ ('ja'),
   speech: SPEECH_DEFAULT.posix,

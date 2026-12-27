@@ -611,7 +611,10 @@ function menuTemplate() {
       submenu: [
         { label: 'Avatar model folder…', click: () => startImportPicker('model-folder') },
         { label: 'Avatar viewer HTML…', click: () => startImportPicker('viewer-html') },
-        { label: 'Voice sample…', click: () => startImportPicker('voice') },
+        {
+          label: voices.language === 'ja' ? 'Voice sample…' : 'Japanese voice sample…',
+          click: () => startImportPicker('voice'),
+        },
       ],
     },
     {
@@ -640,11 +643,12 @@ function menuTemplate() {
   ];
 }
 
-/** @type {ReturnType<typeof voiceChoices>} */
-let voiceMenu = { models: [], voices: [] };
+/** @type {ReturnType<typeof voiceChoices> & {language: import('../voice/config.js').VoiceLanguage}} */
+let voiceMenu = { language: 'ja', models: [], voices: [] };
 /** Last `speech models --json` catalog; voice files are re-read on every menu build. */
 /** @type {unknown} */
 let voiceCatalog = null;
+let queryVoiceCatalog = readCatalog;
 let voiceBusy = false;
 let modelBusy = false;
 let activeAudio = 0;
@@ -855,7 +859,7 @@ async function switchModelFromMenu(name) {
 function currentVoices() {
   try {
     const config = loadConfig(settingsPath(), { voiceDir: VOICE_DIR });
-    return {
+    voiceMenu = {
       language: config.language,
       ...voiceChoices({
         config,
@@ -866,22 +870,16 @@ function currentVoices() {
       }),
     };
   } catch {
-    return { language: 'ja', ...voiceMenu };
+    // Keep the last complete selection if the config cannot be read.
   }
+  return voiceMenu;
 }
 
 /** Rereads the voice config and which models are on this machine, then rebuilds the menu. */
 async function refreshVoices() {
   try {
     const config = loadConfig(settingsPath(), { voiceDir: VOICE_DIR });
-    voiceCatalog = await readCatalog(config.speech);
-    voiceMenu = voiceChoices({
-      config,
-      catalog: voiceCatalog,
-      voiceDir: VOICE_DIR,
-      exists: existsSync,
-      userVoicesDir: userVoicesDir(),
-    });
+    if (config.language === 'ja') voiceCatalog = await queryVoiceCatalog(config.speech);
   } catch (error) {
     console.error('voice menu:', /** @type {Error} */ (error).message);
   }
@@ -889,9 +887,9 @@ async function refreshVoices() {
 }
 
 /**
- * A radio submenu that switches with `echan voice <command> <name>`; none when nothing to pick.
+ * Japanese presets and languages use radio buttons. Fixed routes are informational.
  * @param {string} label @param {'model' | 'voice'|'language'} command
- * @param {{ name: string, active: boolean, label?:string }[]} choices
+ * @param {{ name: string, active: boolean, label?:string, readOnly?:boolean, summary?:string }[]} choices
  * @returns {Electron.MenuItemConstructorOptions[]}
  */
 function voiceSubmenu(label, command, choices) {
@@ -900,12 +898,22 @@ function voiceSubmenu(label, command, choices) {
     {
       label,
       enabled: !voiceBusy && !importBusy,
-      submenu: choices.map((c) => ({
-        label: c.label ?? c.name,
-        type: 'radio',
-        checked: c.active,
-        click: () => c.active || runVoice([command, c.name]),
-      })),
+      submenu: choices.map((c) =>
+        c.readOnly
+          ? { label: c.name + ' (' + c.summary + ')', enabled: false }
+          : {
+              label: c.label ?? c.name,
+              type: 'radio',
+              checked: c.active,
+              click: () => {
+                // A CLI switch can leave an old native popup open.
+                const language = currentVoices().language;
+                if (command === 'language' ? language === c.name : language !== 'ja' || c.active)
+                  return;
+                runVoice([command, c.name]);
+              },
+            }
+      ),
     },
   ];
 }
@@ -1012,6 +1020,11 @@ function buildMenu() {
 if (E2E) {
   Object.assign(globalThis, {
     __echanTray: menuTemplate,
+    // Test the next catalog refresh independently of installed models.
+    __echanUseCatalog: (/** @type {unknown} */ catalog) => {
+      voiceCatalog = null;
+      queryVoiceCatalog = async () => catalog;
+    },
     __echanTrayBuilds: () => trayBuilds,
     __echanTrayIcon: () => ({
       empty: trayIcon.isEmpty(),

@@ -473,9 +473,10 @@ The voice file is saved as `<data>/models/voices/<name>.voice.gguf` (macOS
 `~/Library/Application Support/echan/models/voices/`, Windows `%APPDATA%\echan\models\voices\`),
 next to the imported avatar folders under `<data>/models/avatars/`; `--out <file>` writes somewhere
 else. The tray's **Import → Voice sample…** item opens the file dialog and runs the same import
-with `--use` (the engine auto-transcribes when it is running; otherwise use the CLI with
-`--transcript`). The tray's **Speaking voice** menu and `echan voice voice` (no name) list the
-files there, and `echan voice voice <name>` picks one. Voice names are 1–80 folder-safe
+with `--use`. It imports a Japanese voice, so the item reads **Japanese voice sample…**
+when English or Mandarin is selected. A running engine transcribes the sample automatically.
+Otherwise, use the CLI with `--transcript`. In Japanese mode the tray's **Speaking voice** menu
+and `echan voice voice` (no name) list the files there. Use `echan voice voice <name>` to pick one. Voice names are 1–80 folder-safe
 characters, including Japanese. The built-in names `echan` and `echan-calm` are reserved; a
 recording whose name matches one gets `-custom` appended. If a name already exists in the library,
 rename the recording or pass a different `--name`. Own voice files dropped into `voices/` or
@@ -832,9 +833,18 @@ fewest.
 
 ## 7. Daily Usage
 
-The tray (menu bar) icon has Voice on/off, **Voice model** (only presets already downloaded), and
-**Speaking voice** (the built-in voices plus your own `.voice.gguf` files in `src/voice/voices/`
-and `<data>/models/voices/` made for the current model's codec). The same from a terminal:
+Use **Voice language** in the tray or the avatar menu. **Voice model** and **Speaking voice**
+follow the selected language. In English and Mandarin they show the fixed speech and manual
+whisper routes. Changing the language keeps your Japanese selections.
+
+| Language | Speech                   | Manual whisper        |
+| -------- | ------------------------ | --------------------- |
+| English  | KittenTTS 2 · Sweet Soft | Drama 3 · Night Train |
+| Mandarin | VoxCPM2 · Sugar          | VoxCPM2 · Air         |
+
+In Japanese, **Voice model** lists downloaded presets. **Speaking voice** offers the built-in
+voices and compatible `.voice.gguf` files in `src/voice/voices/` and `<data>/models/voices/`.
+The same controls are available from a terminal.
 
 ```bash
 node cli/echan.js voice on                                     # switch on and start speech serve

@@ -22,6 +22,7 @@ import { normPath, settingsPath, statePath, userVoicesDir } from '../shared/path
 import {
   CODEC_DECODERS,
   DEFAULTS,
+  FIXED_VOICES,
   MODEL_PRESETS,
   OWN_VOICE_NAME,
   VOICE_PRESETS,
@@ -324,7 +325,7 @@ export function statusLines(config, facts) {
     const english = config.language === 'en';
     return [
       'language: ' + config.language,
-      english ? ENGLISH_ON : 'Mandarin: on (VoxCPM2, Sugar; [whisper] uses Air)',
+      english ? ENGLISH_ON : MANDARIN_ON,
       'tagger: ' + (config.style ? 'local (automatic expression)' : 'off (style is null)'),
       'speech.cpp: ' + (facts.up ? 'up' : 'down') + ' (port ' + config.port + ')',
       'ASR: ' +
@@ -369,7 +370,9 @@ export function statusLines(config, facts) {
   ];
 }
 
-const ENGLISH_ON = 'English: on (KittenTTS 2, Sweet Soft ref34, seed 13; [whisper] uses Drama 3)';
+const { en, zh } = FIXED_VOICES;
+const ENGLISH_ON = `English: on (${en.model}, ${en.voice} ref34, seed 13; [whisper] uses ${en.whisperModel})`;
+const MANDARIN_ON = `Mandarin: on (${zh.model}, ${zh.voice}; [whisper] uses ${zh.whisperVoice})`;
 export const CANDIDATES = 6;
 
 /** `echan voice help`; docs/cli.md is generated from it (pnpm docs:cli). */

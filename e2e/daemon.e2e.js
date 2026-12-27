@@ -1,12 +1,12 @@
 // The whole path an agent's hook takes: hook → daemon → (fake engine) → the app.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { request } from '../src/shared/client.js';
-import { launch } from './helpers.js';
+import { launch, menuVoiceEnv } from './helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -34,7 +34,20 @@ function tone() {
 }
 
 test.beforeAll(async () => {
-  ctx = await launch();
+  ctx = await launch(menuVoiceEnv());
+  await ctx.app.evaluate(({ Tray }) => {
+    const original = Tray.prototype.setContextMenu;
+    Tray.prototype.setContextMenu = function (menu) {
+      const result = original.call(this, menu);
+      /** @type {any} */ (globalThis).__appliedVoices = menu?.items
+        .filter((i) => ['Voice model', 'Speaking voice'].includes(i.label))
+        .map((i) => [
+          i.label,
+          i.submenu?.items.map((s) => [s.label, s.type, s.enabled, s.checked]),
+        ]);
+      return result;
+    };
+  });
   await request({
     socketPath: ctx.sock,
     token: ctx.token,
@@ -86,6 +99,7 @@ test.afterAll(async () => {
   }).catch(() => {});
   await new Promise((r) => engine?.close(() => r(undefined)));
   await ctx?.app.close();
+  if (ctx) rmSync(ctx.home, { recursive: true, force: true, maxRetries: 3 });
 });
 
 /** @param {{ voice: boolean, avatar: boolean, bubble?: boolean, progress?: boolean, control?: boolean }} switches @param {Record<string, unknown>} [tts] */
@@ -173,8 +187,85 @@ test('avatar only: tool calls move her, and the reply goes to the dialogue box',
   expect(asked).toEqual([]);
 });
 
+/** Native entries actually applied to the tray, including asynchronous refreshes. */
+const voiceMenus = () => ctx.app.evaluate(() => /** @type {any} */ (globalThis).__appliedVoices);
+
+const fixedMenus = {
+  en: [
+    [
+      'Voice model',
+      [
+        ['KittenTTS 2 (speech)', 'normal', false, false],
+        ['Drama 3 (whisper)', 'normal', false, false],
+      ],
+    ],
+    [
+      'Speaking voice',
+      [
+        ['Sweet Soft (speech)', 'normal', false, false],
+        ['Night Train (whisper)', 'normal', false, false],
+      ],
+    ],
+  ],
+  zh: [
+    ['Voice model', [['VoxCPM2 (speech and whisper)', 'normal', false, false]]],
+    [
+      'Speaking voice',
+      [
+        ['Sugar (speech)', 'normal', false, false],
+        ['Air (whisper)', 'normal', false, false],
+      ],
+    ],
+  ],
+};
+
+test('menu follows external language changes and legacy English settings without restarting', async () => {
+  const switches = { voice: false, avatar: true };
+  for (const settings of [{ english: true }, { language: 'zh' }]) {
+    setSwitches(switches, settings);
+    await expect.poll(voiceMenus).toEqual(settings.english ? fixedMenus.en : fixedMenus.zh);
+  }
+  setSwitches(switches);
+});
+
+test('a Japanese menu left open during an external switch cannot change the saved voice', async () => {
+  const flags = { voice: false, avatar: true };
+  const saved = { voice: 'echan', model: 'irodori-tts-v5' };
+  setSwitches(flags, saved);
+  const initial = await ctx.app.evaluate(() => {
+    const g = /** @type {any} */ (globalThis);
+    const menu = g.__echanTray();
+    g.__oldVoice = menu
+      .find((/** @type {any} */ i) => i.label === 'Speaking voice')
+      .submenu.find((/** @type {any} */ i) => i.label === 'echan-calm');
+    return menu.find((/** @type {any} */ i) => i.label === 'Import').submenu.at(-1).label;
+  });
+  expect(initial).toBe('Voice sample…');
+  setSwitches(flags, { ...saved, language: 'en' });
+  const menuState = await ctx.app.evaluate(() => {
+    const g = /** @type {any} */ (globalThis);
+    g.__oldVoice.click();
+    delete g.__oldVoice;
+    const menu = g.__echanTray();
+    return {
+      enabled: menu.find((/** @type {any} */ i) => i.label === 'Voice language').enabled,
+      importLabel: menu.find((/** @type {any} */ i) => i.label === 'Import').submenu.at(-1).label,
+    };
+  });
+  expect(menuState).toEqual({ enabled: true, importLabel: 'Japanese voice sample…' });
+  expect(JSON.parse(readFileSync(path.join(ctx.home, 'config.json'), 'utf8')).tts).toMatchObject({
+    ...saved,
+    language: 'en',
+  });
+});
+
 test('tray language selection persists and the daemon displays Traditional Mandarin verbatim', async () => {
-  setSwitches({ voice: false, avatar: true }, { jev: false });
+  const savedJapanese = {
+    model: 'irodori-tts-v5',
+    voice: 'echan-calm',
+    voiceFile: 'voices/echan-calm-irodori.voice.gguf',
+  };
+  setSwitches({ voice: false, avatar: true }, { jev: false, ...savedJapanese });
   const languages = () =>
     ctx.app.evaluate(() =>
       /** @type {any} */ (globalThis)
@@ -214,7 +305,26 @@ test('tray language selection persists and the daemon displays Traditional Manda
         )
       )
       .toBe(true);
+    expect(JSON.parse(readFileSync(path.join(ctx.home, 'config.json'), 'utf8')).tts).toMatchObject(
+      savedJapanese
+    );
+    if (code === 'en' || code === 'zh') await expect.poll(voiceMenus).toEqual(fixedMenus[code]);
+    else {
+      await expect.poll(voiceMenus).toEqual([
+        ['Voice model', expect.arrayContaining([['irodori-tts-v5', 'radio', true, true]])],
+        ['Speaking voice', expect.arrayContaining([['echan-calm', 'radio', true, true]])],
+      ]);
+    }
     if (code === 'zh') {
+      // Switching back must fetch a new catalog and skip invalid rows.
+      await ctx.app.evaluate(() => {
+        /** @type {any} */ (globalThis).__echanUseCatalog({
+          models: [
+            null,
+            { name: 'irodori-tts-v5', type: 'f16', files: [{ type: 'f16', fetched: true }] },
+          ],
+        });
+      });
       await hook(stop('軟體更新已經完成了。', 'zh'));
       await expect.poll(bubbleText).toBe('軟體更新已經完成了。');
     }
