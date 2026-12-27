@@ -40,26 +40,28 @@ def main():
         return prepare(cache)
     os.environ["HF_HUB_OFFLINE"] = "1"
     import numpy as np
+    import torch
     from kittenml import KittenTTS
 
     model = KittenTTS(MODEL, weights="packed", cache_dir=cache)
     send("ready", protocol=4, model={"sample_rate": model.sample_rate})
-    for line in sys.stdin.buffer:
-        job = json.loads(line)
-        audio = model.generate(
-            job["text"],
-            reference=str(REFERENCE),
-            reference_text=TRANSCRIPT,
-            preset="stable",
-            normalize=True,
-            advanced={"seed": job["seed"]},
-        )
-        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if not np.isfinite(samples).all() or not samples.size:
-            raise ValueError("invalid audio")
-        pcm = np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2")
-        send("chunk", id=job["id"], pcm=base64.b64encode(pcm).decode("ascii"))
-        send("end", id=job["id"], samples=pcm.size, stop="complete")
+    with torch.inference_mode():
+        for line in sys.stdin.buffer:
+            job = json.loads(line)
+            audio = model.generate(
+                job["text"],
+                reference=str(REFERENCE),
+                reference_text=TRANSCRIPT,
+                preset="stable",
+                normalize=True,
+                advanced={"seed": job["seed"]},
+            )
+            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if not np.isfinite(samples).all() or not samples.size:
+                raise ValueError("invalid audio")
+            pcm = np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2")
+            send("chunk", id=job["id"], pcm=base64.b64encode(pcm).decode("ascii"))
+            send("end", id=job["id"], samples=pcm.size, stop="complete")
 
 
 if __name__ == "__main__":

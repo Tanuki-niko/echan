@@ -32,6 +32,7 @@ import {
   V5_SCOPED_TAGS,
 } from './speech.js';
 import { simplifyMandarin } from './vox.js';
+import { englishWords, figures } from './english-asr.js';
 import { englishTake, stopEnglish } from './english.js';
 import { pickTags, rulesTag } from './tag.js';
 import { engineErrorDetail, wavFile } from './voice.js';
@@ -278,7 +279,24 @@ const hasSpeech = (text) => /[\p{L}\p{N}]/u.test(text.replace(UNSPOKEN, ''));
  * @param {string} input
  */
 function englishSentences(input) {
-  return input.split(/(?<!\b(?:Mr|Ms|Mrs|Dr|Prof|Sr|Jr)\.)(?<=[.!?]["'”’)\]]*)\s+/iu);
+  return input.split(/(?<!\b(?:Mr|Ms|Mrs|Dr|Prof|Sr|Jr|[a-z]\.[a-z])\.)(?<=[.!?]["'”’)\]]*)\s+/iu);
+}
+
+/**
+ * Start playback while the rest of an automatic reply is still rendering.
+ * Split only at a complete sentence. Avoid tiny prompts that destabilize Kitten.
+ * @param {string[]} requests @param {number} target
+ */
+function firstEnglishSentence(requests, target) {
+  const first = requests[0];
+  if (!first || !target || first.length <= target) return requests;
+  const sentences = englishSentences(first);
+  let head = sentences.shift() ?? '';
+  // Avoid a cut after an initial, while QA still verifies "plan B."
+  while ((head.length < 16 || /\b[a-z]\.$/i.test(head)) && sentences.length)
+    head += ' ' + sentences.shift();
+  const rest = sentences.join(' ');
+  return rest.length >= 12 ? [head, rest, ...requests.slice(1)] : requests;
 }
 
 /**
@@ -346,22 +364,14 @@ export function heardAll(input, heard, minCoverage = DEFAULT_ASR_MIN_COVERAGE, e
   if (english) {
     // Reject dropped endings, allowing punctuation, contractions and ASR
     // spelling variants of the name used in the reference.
-    const words = (/** @type {string} */ s) =>
-      s
-        .replace(UNSPOKEN, '')
-        .normalize('NFKD')
-        .replace(/\p{M}/gu, '')
-        .toLowerCase()
-        .replace(/['’]/g, '')
-        .replace(/\bshino[whb]?\b/g, 'shino')
-        .match(/[a-z0-9]+/g) ?? [];
-    /** @type {string[]} */
+    const words = (/** @type {string} */ s) => englishWords(s.replace(UNSPOKEN, ''));
     const got = words(heard);
-    if (!got.length || heardCoverage(input, heard) < minCoverage) return false;
-    let next = 0;
-    // Require every occurrence of sentence-ending words, in order. A
-    // later "wait" in "Wait. We cannot wait..." cannot cover both.
     const expected = words(input);
+    if (!got.length || got.join('').length < expected.join('').length * minCoverage) return false;
+    if (figures(expected) !== figures(got)) return false;
+    let next = 0;
+    // Require every occurrence of sentence-ending words in order. A
+    // later "wait" in "Wait. We cannot wait..." cannot cover both.
     const tails = new Set(englishSentences(input).map((sentence) => words(sentence).at(-1)));
     for (const word of expected) {
       if (!tails.has(word)) continue;
@@ -1054,10 +1064,12 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
           config,
           explicit ? { freeTags: true } : undefined
         );
-  const transcribe = config.asr
-    ? (/** @type {Buffer} */ pcm, /** @type {number} */ rate) =>
-        transcribeTake(config.port, pcm, rate, config.asrTimeoutMs, config.language)
-    : undefined;
+  const quickProgress = config.language === 'en' && job.progress && !explicit;
+  const transcribe =
+    config.asr && !quickProgress
+      ? (/** @type {Buffer} */ pcm, /** @type {number} */ rate) =>
+          transcribeTake(config.port, pcm, rate, config.asrTimeoutMs, config.language)
+      : undefined;
   const common = {
     synth,
     play,
@@ -1077,7 +1089,11 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
   try {
     if (direct) {
       // Read the selected language directly, without a Japanese rewrite.
-      await speakAll(requests, {
+      const directLines =
+        config.language === 'en' && !explicit
+          ? firstEnglishSentence(requests, config.firstChunkChars)
+          : requests;
+      await speakAll(directLines, {
         ...common,
         tags: Promise.resolve({ tags: job.tags ?? [] }),
         fallback: () => null,

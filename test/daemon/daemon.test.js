@@ -975,6 +975,98 @@ describe('createDaemon', () => {
     release();
   });
 
+  it('keeps Codex pre and post snapshots in order while the same transcript advances', async () => {
+    const { daemon, spoken } = setup({
+      loadVoiceConfig: () => ({
+        ...config,
+        language: 'en',
+        progress: { ...config.progress, enabled: true, cooldownMs: 0, skipWhilePlaying: false },
+      }),
+    });
+    open.push(daemon);
+    const event = codexProgress('advancing', 'Checking the weather.');
+    const pre = { ...event, event: 'pre_tool' };
+    daemon.event(pre);
+    daemon.event(event);
+    const next = JSON.parse(fs.readFileSync(event.payload.transcript_path, 'utf8'));
+    next.payload.item.id = 'msg-2';
+    next.payload.item.content[0].text = 'Checking the forecast.';
+    fs.appendFileSync(event.payload.transcript_path, JSON.stringify(next) + '\n');
+    daemon.event(pre);
+    daemon.event(event);
+    await flush(daemon);
+    expect(spoken).toEqual(['Checking the weather.', 'Checking the forecast.']);
+  });
+  it('skips pre-tool progress if the voice config is temporarily unreadable', async () => {
+    let broken = true;
+    const { daemon, spoken } = setup({
+      loadVoiceConfig: () => {
+        if (broken) throw Error('bad model');
+        return {
+          ...config,
+          language: 'en',
+          progress: { ...config.progress, enabled: true, cooldownMs: 0 },
+        };
+      },
+    });
+    open.push(daemon);
+    const event = codexProgress('recovery', 'Checking the forecast.');
+    expect(daemon.event({ ...event, event: 'pre_tool' })).toEqual({ ok: true });
+    await flush(daemon);
+    expect(spoken).toEqual([]);
+    broken = false;
+    daemon.event(event);
+    await flush(daemon);
+    expect(spoken).toEqual(['Checking the forecast.']);
+  });
+  it('starts English Codex progress before the tool, deduplicates after, and needs no speech.cpp probe', async () => {
+    const engineUp = vi.fn(async () => false);
+    const { daemon, spoken, deps } = setup({
+      engineUp,
+      loadVoiceConfig: () => ({
+        ...config,
+        language: 'en',
+        progress: { ...config.progress, enabled: true, cooldownMs: 0 },
+      }),
+      loadSwitches: () => ({ voice: true, avatar: true, progress: true }),
+    });
+    open.push(daemon);
+    const event = codexProgress('start', 'Checking the forecast. **password:** testvalue');
+    daemon.event({ ...event, event: 'pre_tool' });
+    await flush(daemon);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).toContain('Checking the forecast.');
+    expect(spoken[0]).not.toContain('testvalue');
+    expect(deps.speak.mock.calls[0][0].progress).toBe(true);
+    daemon.event(event);
+    await flush(daemon);
+    expect(spoken).toHaveLength(1);
+    expect(engineUp).not.toHaveBeenCalled();
+    expect(deps.log).toHaveBeenCalledWith('codex pre_tool: speaking');
+  });
+  it('keeps English progress opt-in and falls back to post-tool for late commentary', async () => {
+    const flags = { voice: true, avatar: false, progress: false };
+    const { daemon, spoken } = setup({
+      loadVoiceConfig: () => ({ ...config, language: 'en' }),
+      loadSwitches: () => flags,
+    });
+    open.push(daemon);
+    const event = codexProgress('late', 'The tests are running.');
+    daemon.event({ ...event, event: 'pre_tool' });
+    await flush(daemon);
+    expect(spoken).toEqual([]);
+    flags.progress = true;
+    daemon.event({
+      ...event,
+      event: 'pre_tool',
+      payload: { ...event.payload, turn_id: 'different' },
+    });
+    await flush(daemon);
+    expect(spoken).toEqual([]);
+    daemon.event(event);
+    await flush(daemon);
+    expect(spoken).toEqual(['The tests are running.']);
+  });
   it('captures Codex commentary before a queued turn finishes', async () => {
     const { daemon, spoken } = setup({
       loadVoiceConfig: () => ({ ...config, progress: { ...config.progress, enabled: true } }),

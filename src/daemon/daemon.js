@@ -309,13 +309,18 @@ export function createDaemon(deps) {
     if (!active()) return;
     const hook = toApp ? toolHook(input) : null;
     if (hook) void deps.app.send({ hook });
-    if (input.event === 'pre_tool' || queuedApprovals || (!switches.voice && !toApp)) return;
+    const early = input.event === 'pre_tool';
+    if (queuedApprovals || (!switches.voice && !toApp)) return;
+    // The completed Codex commentary is often available before a slow
+    // tool starts. The normal post-tool hook covers late arrivals.
+    if (early && (!input.progressNote || !switches.voice || switches.progress === false)) return;
     const config = deps.loadVoiceConfig();
     const bubbleOn = switches.bubble !== false;
     const progressOn =
       typeof switches.progress === 'boolean'
         ? switches.progress
         : Boolean(config.progress?.enabled);
+    if (early && (!progressOn || config.language !== 'en')) return;
     const effectiveConfig = {
       ...config,
       spoken: {
@@ -337,7 +342,7 @@ export function createDaemon(deps) {
       void runner.start(task).finally(() => releaseWriter(id));
     }
 
-    if (input.event === 'post_tool') {
+    if (early || input.event === 'post_tool') {
       const session = `${input.harness}:${input.session ?? ''}`;
       const readState = () => ({ lastId: lastNoteBySession.get(session), lastAt: lastProgressAt });
       /** @param {{ lastId: string, lastAt: number }} next */
@@ -351,7 +356,7 @@ export function createDaemon(deps) {
         }
       };
       if (!switches.voice && (!toApp || !bubbleOn)) {
-        if (progressOn) log(`${input.harness} post_tool: output off`);
+        if (progressOn) log(`${input.harness} ${input.event}: output off`);
         return;
       }
       const picked = selectProgress(input, effectiveConfig, {
@@ -359,11 +364,12 @@ export function createDaemon(deps) {
         readState,
       });
       if (!picked.ok) {
-        log(`${input.harness} post_tool: ${picked.reason}`);
+        log(`${input.harness} ${input.event}: ${picked.reason}`);
         return;
       }
       if (switches.voice) {
-        const up = await replyEngine(effectiveConfig.port);
+        // Kitten progress uses neither speech.cpp synthesis nor ASR.
+        const up = config.language === 'en' || (await replyEngine(effectiveConfig.port));
         if (queuedApprovals || !active()) return;
         if (up) {
           writeState({ lastId: picked.key, lastAt: picked.now });
@@ -380,10 +386,10 @@ export function createDaemon(deps) {
             config: effectiveConfig,
             toApp,
           });
-          log(`${input.harness} post_tool: speaking`);
+          log(`${input.harness} ${input.event}: speaking`);
           return;
         }
-        log(`${input.harness} post_tool: engine down`);
+        log(`${input.harness} ${input.event}: engine down`);
       }
       if (!toApp || !bubbleOn) return;
       writeState({ lastId: picked.key, lastAt: picked.now });
@@ -395,7 +401,7 @@ export function createDaemon(deps) {
         config: effectiveConfig,
         progress: true,
       });
-      log(`${input.harness} post_tool: dialogue box`);
+      log(`${input.harness} ${input.event}: dialogue box`);
       return;
     }
 
@@ -434,7 +440,8 @@ export function createDaemon(deps) {
     event(body) {
       const input = toHookInput(body);
       if (!input) return { ok: false, error: 'not a hook event' };
-      if (!automatic()) {
+      const flags = deps.loadSwitches();
+      if (flags.control) {
         log(`${input.harness} ${input.event}: control mode`);
         void releaseWriter(input.writerId);
         return { ok: true };
@@ -449,8 +456,20 @@ export function createDaemon(deps) {
         interruptReply?.();
       }
       // Codex can append a final reply or start another turn as soon as this event is acknowledged.
-      if (input.harness === 'codex' && input.event === 'post_tool') {
-        input.progressNote = progressOf(input);
+      if (input.harness === 'codex') {
+        if (input.event === 'post_tool') input.progressNote = progressOf(input);
+        if (input.event === 'pre_tool') {
+          // Snapshot before the tool can advance the transcript. A null
+          // snapshot must never be replaced by a later note in the queue.
+          input.progressNote = null;
+          if (flags.voice && flags.progress !== false) {
+            try {
+              if (deps.loadVoiceConfig().language === 'en') input.progressNote = progressOf(input);
+            } catch {
+              log('codex pre_tool: progress unavailable');
+            }
+          }
+        }
       }
       armIdle();
       const generation = playbackGeneration;

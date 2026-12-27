@@ -15,6 +15,7 @@ export default defineConfig({
         'src/daemon/**/*.js',
         'src/voice/hook.js',
         'src/voice/english.js',
+        'src/voice/english-asr.js',
         'src/voice/vox.js',
         'src/voice/dsh*.js',
         'src/voice/writer.js',

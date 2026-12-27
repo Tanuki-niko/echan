@@ -10,6 +10,7 @@ import { dataDir } from '../shared/paths.js';
 
 const folder = fileURLToPath(new URL('.', import.meta.url));
 const idleMs = 60000;
+const progressIdleMs = 5 * idleMs;
 
 export function kittenPaths() {
   const base = path.join(dataDir(), 'kitten');
@@ -49,6 +50,8 @@ class Worker {
   /** @type {NodeJS.Timeout|undefined} */
   force;
   rate = 0;
+  draining = false;
+  keepAliveMs = idleMs;
   closed = false;
   /** @param {string[]} command @param {boolean} mandarin */
   constructor(command, mandarin) {
@@ -103,8 +106,16 @@ class Worker {
   /** @param {Pending} p @param {Take} take */
   finish(p, take) {
     this.clear();
-    this.idle = setTimeout(() => this.stop(), idleMs);
+    this.idle = setTimeout(() => this.stop(), this.keepAliveMs);
     p.resolve(take);
+  }
+  // The single Kitten pipe returns requests in order. If a new reply
+  // arrives during startup, only send the latest request. Once submitted,
+  // drain the old response before sending anything else on that pipe.
+  supersede() {
+    this.pending?.reject(new Error(this.label + ': cancelled'));
+    this.clear();
+    this.draining = this.rate !== 0;
   }
   /** @param {string} line */
   receive(line) {
@@ -125,14 +136,21 @@ class Worker {
         this.rate = rate;
         this.child.stdin.write(p.request);
       } else if (message.type === 'chunk') {
+        if (this.draining) return;
         const pcm = Buffer.from(message.pcm, 'base64');
         p.bytes += pcm.length;
         if (pcm.length % 2 || p.bytes > this.rate * 2 * 60) return this.stop('invalid PCM');
         p.chunks.push(pcm);
       } else if (message.type === 'end') {
-        if (!p.bytes || message.stop !== 'complete' || message.samples * 2 !== p.bytes)
+        if (
+          !this.draining &&
+          (!p.bytes || message.stop !== 'complete' || message.samples * 2 !== p.bytes)
+        )
           return this.stop('incomplete audio');
-        this.finish(p, { pcm: Buffer.concat(p.chunks), rate: this.rate });
+        if (this.draining) {
+          this.draining = false;
+          this.child.stdin.write(p.request);
+        } else this.finish(p, { pcm: Buffer.concat(p.chunks), rate: this.rate });
       } else if (message.type !== 'progress') {
         const code = message.error?.code;
         this.stop(typeof code === 'string' && /^\w{1,48}$/.test(code) ? code : 'worker failed');
@@ -193,7 +211,7 @@ class Worker {
         }, 100),
       };
       if (this.vox?.port) this.sendVox(this.vox);
-      else if (this.rate) this.child.stdin.write(request);
+      else if (this.rate && !this.draining) this.child.stdin.write(request);
     });
   }
 }
@@ -207,9 +225,10 @@ export function stopEnglish() {
 }
 
 /**
- * @param {Pick<import('./config.js').VoiceConfig,'speech'|'synthTimeoutMs'> & {language?:string}} config
+ * @param {Pick<import('./config.js').VoiceConfig,'speech'|'synthTimeoutMs'> & {language?:string,progress?:{enabled:boolean}}} config
  * @param {string} text @param {boolean} whisper @param {number|undefined} seed
  * @param {()=>boolean} alive
+ * @returns {Promise<Take>}
  */
 export async function englishTake(config, text, whisper, seed, alive) {
   if (!alive()) throw Error('cancelled');
@@ -217,7 +236,16 @@ export async function englishTake(config, text, whisper, seed, alive) {
   const input = mandarin ? voxInput(text, whisper, seed) : null;
   const command = mandarin ? voxCommand() : workerCommand(config.speech, whisper);
   const ticket = ++generation;
+  const kitten = !mandarin && !whisper;
   if (
+    worker &&
+    !worker.closed &&
+    kitten &&
+    worker.pending &&
+    worker.command.join('\0') === command.join('\0')
+  ) {
+    worker.supersede();
+  } else if (
     worker &&
     (worker.closed || worker.pending || worker.command.join('\0') !== command.join('\0'))
   ) {
@@ -226,6 +254,7 @@ export async function englishTake(config, text, whisper, seed, alive) {
     if (ticket !== generation || !alive()) throw Error('cancelled');
   }
   worker ??= new Worker(command, mandarin);
+  worker.keepAliveMs = kitten && config.progress?.enabled ? progressIdleMs : idleMs;
   if (input) return worker.render(input, config.synthTimeoutMs, alive);
   const request = {
     type: 'synthesize',
@@ -234,5 +263,15 @@ export async function englishTake(config, text, whisper, seed, alive) {
     voice: 'echan',
     seed: seed ?? (whisper ? 42 : 13),
   };
-  return worker.render(JSON.stringify(request) + '\n', config.synthTimeoutMs, alive);
+  const active = worker;
+  const take = active.render(JSON.stringify(request) + '\n', config.synthTimeoutMs, alive);
+  if (!active.draining) return take;
+  try {
+    return await take;
+  } catch (error) {
+    // Failure came from the discarded line. Retry only if this request
+    // was never sent and has not itself been stopped or replaced.
+    if (!active.draining || ticket !== generation || !alive()) throw error;
+    return englishTake(config, text, whisper, seed, alive);
+  }
 }

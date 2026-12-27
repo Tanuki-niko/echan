@@ -34,7 +34,8 @@ cleaned text directly up to the reply or progress limit, skipping the Japanese
 summarizer and style tagger. Keep speech.cpp running with Qwen3-ASR for take
 verification. For either language, `voice test` uses the daemon and needs voice on.
 Only one optional worker runs at a time. It loads on first use and exits on stop,
-model change or after one idle minute.
+model change or after one idle minute. With progress speech enabled, KittenTTS 2
+stays loaded for up to five idle minutes to avoid repeated cold starts.
 
 ### Experimental Mandarin
 
@@ -63,6 +64,18 @@ API key. The text and reference stay on the machine.
 
 English uses **KittenTTS 2** with the Sweet Soft reference (`ref34`),
 the stable preset and seed 13 for the first take.
+
+With voice and progress enabled, Codex can start speaking a completed
+English update when a tool starts. The post-tool hook picks up late notes.
+The same cooldown and deduplication apply to both. English progress skips
+ASR and the speech.cpp probe but retains duration checks. A final reply
+can interrupt an update. Kitten discards stale audio and reuses the loaded
+model. The first complete sentence of a longer automatic reply can play
+while the rest is generated.
+
+Final replies and manual speech still use ASR when enabled. For verification,
+E-chan compares common spoken forms of numbers, measurements, percentages
+and names such as Tailscale. The bubble keeps the original spelling.
 
 #### Setup
 

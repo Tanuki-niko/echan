@@ -139,6 +139,78 @@ test('reuses ref34, passes text only through stdin, changes retry seed and close
   vi.advanceTimersByTime(60001);
   expect(child.kill).toHaveBeenCalledOnce();
 });
+test.each([true, false])(
+  'a final can reuse Kitten after superseding progress while loading=%s',
+  async (loading) => {
+    const { child, ready, result } = stub();
+    const first = englishTake(config, 'stale', false, undefined, () => true);
+    const rejected = expect(first).rejects.toThrow('cancelled');
+    if (!loading) {
+      ready();
+      expect(JSON.parse(child.stdin.read()).text).toBe('stale');
+    }
+    const final = englishTake(config, 'fresh', false, undefined, () => true);
+    if (loading) ready();
+    else {
+      expect(child.stdin.read()).toBeNull();
+      result();
+    }
+    await rejected;
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(JSON.parse(child.stdin.read()).text).toBe('fresh');
+    child.stdout.write(JSON.stringify({ type: 'chunk', pcm: 'AwQ=' }) + '\n');
+    child.stdout.write(JSON.stringify({ type: 'end', stop: 'complete', samples: 1 }) + '\n');
+    await expect(final).resolves.toMatchObject({ pcm: Buffer.from([3, 4]) });
+    expect(child.kill).not.toHaveBeenCalled();
+  }
+);
+test('keeps Kitten warm across tool calls when progress is enabled, then releases it', async () => {
+  vi.useFakeTimers();
+  const { child, ready, result } = stub();
+  const cfg = { ...config, language: 'en', progress: { enabled: true } };
+  const first = englishTake(cfg, 'first', false, undefined, () => true);
+  ready();
+  result();
+  await first;
+  vi.advanceTimersByTime(90000);
+  expect(child.kill).not.toHaveBeenCalled();
+  const second = englishTake(cfg, 'next', false, undefined, () => true);
+  result();
+  await second;
+  expect(spawn).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(300001);
+  expect(child.kill).toHaveBeenCalledOnce();
+});
+test.each(['fatal', 'exit', 'stop', 'stale'])(
+  'protects a final while discarding failed progress: %s',
+  async (kind) => {
+    const old = stub(true);
+    let alive = true;
+    const progress = englishTake(config, 'progress', false, undefined, () => alive);
+    old.ready();
+    expect(JSON.parse(old.child.stdin.read()).text).toBe('progress');
+    const rejected = expect(progress).rejects.toThrow('cancelled');
+    const final = englishTake(config, 'final', false, undefined, () => alive);
+    const handled = final.catch((e) => e);
+    const active = kind === 'fatal' || kind === 'exit';
+    const next = active ? stub() : null;
+    if (kind === 'stale') alive = false;
+    if (kind === 'stop') stopEnglish();
+    if (kind !== 'exit') old.send({ type: 'fatal', error: { code: 'ValueError' } });
+    old.child.emit('close', 1);
+    await rejected;
+    if (next) {
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
+      next.ready();
+      expect(JSON.parse(next.child.stdin.read()).text).toBe('final');
+      next.result();
+      await expect(final).resolves.toMatchObject({ rate: 24000 });
+    } else {
+      expect(await handled).toBeInstanceOf(Error);
+      expect(spawn).toHaveBeenCalledOnce();
+    }
+  }
+);
 test('switching to Drama cancels old audio and repeats the whisper instruction', async () => {
   const before = stub(true);
   const first = englishTake(config, 'old', false, undefined, () => true);
