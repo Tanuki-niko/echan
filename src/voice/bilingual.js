@@ -75,6 +75,8 @@ export async function bilingualJob(reply, config, deps) {
   try {
     const answer = await write(bilingualPrompt(style, text, language), config, style, deps);
     const job = parseBilingual(answer, style);
+    // A Portuguese voice (Qwen3-TTS) says the translation itself.
+    if (config.engine === 'qwen') job.requests = [...job.subs];
     if (job.requests.length === 0) {
       deps.log(`bilingual: no lines in the writer's answer`);
       return null;

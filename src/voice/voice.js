@@ -115,7 +115,10 @@ export function localArgs(config) {
  * @returns {Promise<StartResult>}
  */
 export async function startEngine(config, deps) {
-  const hasVoice = deps.exists(config.voiceFile);
+  const hasVoice =
+    /** @type {any} */ (config).engine !== 'qwen' &&
+    !!config.voiceFile &&
+    deps.exists(config.voiceFile);
   const note = hasVoice
     ? ''
     : ` (no voice file at ${config.voiceFile}: run voice.js make or voice.js import)`;

@@ -813,6 +813,17 @@ export function formatIrodoriInput(
  * @returns {Record<string, unknown>}
  */
 export function speechRequestBody(voice, input, config, seed, options) {
+  if (/** @type {any} */ (config)?.engine === 'qwen') {
+    const qwen = /** @type {any} */ (config).qwen ?? {};
+    return {
+      input: input.replace(/^(\s*\[[^\]\n]*\])+\s*/u, ''),
+      voice: qwen.voice ?? 'vivian',
+      ...(qwen.language && { language: qwen.language }),
+      ...(qwen.instructions && { instructions: qwen.instructions }),
+      response_format: 'pcm',
+      ...(seed === undefined ? {} : { seed }),
+    };
+  }
   const isIrodori = config?.engine === 'irodori';
   const irodori = config?.irodori ?? IRODORI_DEFAULTS;
   /** @type {Record<string, unknown>} */
@@ -878,7 +889,12 @@ export async function synthesize(
     const detail = await engineErrorDetail(res);
     throw new Error(`engine HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
   }
-  const fallbackRate = config?.engine === 'irodori' ? 48000 : 44100;
+  const fallbackRate =
+    config?.engine === 'irodori'
+      ? 48000
+      : /** @type {any} */ (config)?.engine === 'qwen'
+        ? 24000
+        : 44100;
   return {
     pcm: Buffer.from(await res.arrayBuffer()),
     rate: Number(res.headers.get('x-sample-rate')) || fallbackRate,

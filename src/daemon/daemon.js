@@ -14,6 +14,21 @@ import { toHookInput } from './events.js';
 import { createRunner } from './runner.js';
 import { displayLine, sayLine } from '../voice/say.js';
 import { bilingualJob, subLine } from '../voice/bilingual.js';
+
+/** pt-br patch: a Portuguese (Qwen3-TTS) say line, split at sentence ends; tags dropped. */
+function qwenLine(/** @type {string} */ text) {
+  const body = text
+    .replace(/\[[^\]\n]*\]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!body)
+    return { ok: false, error: 'nothing to speak', fix: 'give a line, e.g. echan say "Oi, tio!"' };
+  const requests = body
+    .match(/[^.!?…]+[.!?…]*/gu)
+    ?.map((r) => r.trim())
+    .filter(Boolean) ?? [body];
+  return { ok: true, requests, tag: null };
+}
 import nodePath from 'node:path';
 import nodeOs from 'node:os';
 
@@ -203,7 +218,16 @@ export function createDaemon(deps) {
         if (!ctx.isAlive() || !automatic()) return;
         if (deps.loadSwitches().voice) {
           log(`${harness} approval: speaking`);
-          if (await play({ requests: [line], harness, ...(sub && { subs: [sub] }) }, config, toApp, ctx)) return;
+          const said = /** @type {any} */ (config).engine === 'qwen' && sub ? sub : line;
+          if (
+            await play(
+              { requests: [said], harness, ...(sub && { subs: [sub] }) },
+              config,
+              toApp,
+              ctx
+            )
+          )
+            return;
         }
       } else {
         log(`${harness} approval: engine down`);
@@ -213,7 +237,10 @@ export function createDaemon(deps) {
       const current = deps.loadSwitches();
       if (current.control || !current.avatar || current.bubble === false) return;
       log(`${harness} approval: dialogue box`);
-      await showLines([{ text: sub ?? line, tag: null }], { send: deps.app.send, isAlive: ctx.isAlive });
+      await showLines([{ text: sub ?? line, tag: null }], {
+        send: deps.app.send,
+        isAlive: ctx.isAlive,
+      });
     }
   }
 
@@ -229,10 +256,13 @@ export function createDaemon(deps) {
           clean: task.clean === true,
         });
         const tag = /** @type {any} */ (task).tag ?? '';
-        await showLines(lines.map((l) => ({ ...l, text: withTag(tag, l.text) })), {
-          send: deps.app.send,
-          isAlive: () => ctx.isAlive() && automatic(),
-        });
+        await showLines(
+          lines.map((l) => ({ ...l, text: withTag(tag, l.text) })),
+          {
+            send: deps.app.send,
+            isAlive: () => ctx.isAlive() && automatic(),
+          }
+        );
         return;
       }
       return play(task.job, task.config, task.toApp, ctx);
@@ -317,7 +347,9 @@ export function createDaemon(deps) {
         line: approvalLine(input.raw, harness),
         sub: (() => {
           const lang = /** @type {any} */ (deps.loadVoiceConfig()).textLanguage;
-          return lang ? withTag(projectTag(input), approvalLine(input.raw, harness, lang)) : undefined;
+          return lang
+            ? withTag(projectTag(input), approvalLine(input.raw, harness, lang))
+            : undefined;
         })(),
         harness,
         switches,
@@ -420,7 +452,11 @@ export function createDaemon(deps) {
     }
 
     let reason = 'voice off';
-    if (switches.voice && /** @type {any} */ (effectiveConfig).textLanguage && effectiveConfig.style) {
+    if (
+      switches.voice &&
+      /** @type {any} */ (effectiveConfig).textLanguage &&
+      effectiveConfig.style
+    ) {
       const reply = replyOf(input);
       if (reply && (await replyEngine(effectiveConfig.port))) {
         const redacted = redactSecrets(reply);
@@ -433,7 +469,11 @@ export function createDaemon(deps) {
         if (job) {
           start({
             kind: 'speak',
-            job: { ...job, subs: job.subs.map((t) => withTag(projectTag(input), t)), harness: input.harness ?? 'claude' },
+            job: {
+              ...job,
+              subs: job.subs.map((t) => withTag(projectTag(input), t)),
+              harness: input.harness ?? 'claude',
+            },
             config: effectiveConfig,
             toApp,
           });
@@ -559,7 +599,11 @@ export function createDaemon(deps) {
         });
       }
       if (queued >= MAX_QUEUE) return Promise.resolve({ ok: false, error: 'daemon queue full' });
-      const parsed = sayLine(body.text, config);
+      const shown = typeof body.show === 'string' ? body.show.trim().slice(0, 300) : '';
+      const parsed =
+        /** @type {any} */ (config).engine === 'qwen'
+          ? qwenLine(shown || String(body.text))
+          : sayLine(body.text, config);
       if (!parsed.ok) return Promise.resolve(parsed);
       const cue = /** @type {string | null | undefined} */ (body.cue);
       const job = {
@@ -567,7 +611,9 @@ export function createDaemon(deps) {
         tags: parsed.requests.map(() => parsed.tag),
         harness: 'say',
         ...(cue !== undefined && { cue }),
-        ...(typeof body.show === 'string' && body.show.trim() && { subs: [body.show.trim().slice(0, 300)] }),
+        .../** @type {any} */ ((config).engine === 'qwen'
+          ? { subs: parsed.requests }
+          : shown && { subs: [shown] }),
       };
       const generation = sayGeneration;
       const activeSwitches = () => {

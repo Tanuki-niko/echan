@@ -346,6 +346,14 @@ export const DEFAULTS = {
   },
 };
 
+/** pt-br patch: request options for a Qwen3-TTS model (engine 'qwen'). */
+export const QWEN_DEFAULTS = {
+  voice: 'vivian',
+  language: 'pt',
+  instructions:
+    'Fale como uma garota de anime fofa e travessa, voz aguda e doce, animada e provocadora.',
+};
+
 /** @typedef {Omit<typeof DEFAULTS, 'engine'> & { engine: 'drama' | 'irodori' }} VoiceConfig */
 
 /**
@@ -357,7 +365,9 @@ export const DEFAULTS = {
  * @returns {'drama' | 'irodori'}
  */
 export function detectEngine(model, explicit = 'auto') {
-  if (explicit === 'irodori' || explicit === 'drama') return explicit;
+  if (explicit === 'irodori' || explicit === 'drama' || explicit === 'qwen') return explicit;
+  // pt-br patch: Qwen3-TTS speaks Portuguese with a built-in voice (no voice file).
+  if (/qwen3-tts/i.test(path.basename(model))) return /** @type {any} */ ('qwen');
   return /irodori/i.test(path.basename(model)) ? 'irodori' : 'drama';
 }
 
@@ -497,7 +507,7 @@ export function loadConfig(configFile, options = {}) {
   const voicePreset = Object.hasOwn(VOICE_PRESETS, voiceKey)
     ? VOICE_PRESETS[/** @type {keyof typeof VOICE_PRESETS} */ (voiceKey)]
     : VOICE_PRESETS.echan;
-  const defaultVoiceFile = voicePreset[engine];
+  const defaultVoiceFile = /** @type {any} */ (voicePreset)[engine] ?? '';
   const config = {
     ...DEFAULTS,
     speech,
@@ -511,6 +521,7 @@ export function loadConfig(configFile, options = {}) {
     make,
     spoken,
     progress,
+    qwen: { ...QWEN_DEFAULTS, ...(isObject(user.qwen) ? user.qwen : {}) },
   };
   if (/** @type {unknown} */ (config.asr) === false) config.asr = null;
   if (config.jev === false && config.style && (config.style.tagger ?? 'jev') === 'jev') {
