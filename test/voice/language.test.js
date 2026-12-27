@@ -6,6 +6,7 @@ import { heardMandarin, sayLine, speakJob } from '../../src/voice/say.js';
 import { selectProgress } from '../../src/voice/hook.js';
 import { bubbleLines } from '../../src/daemon/avatar.js';
 import * as workers from '../../src/voice/english.js';
+import * as vox from '../../src/voice/vox.js';
 
 const cfg = (language = 'ja') =>
   loadConfig('stub', {
@@ -204,6 +205,22 @@ test.each([
 ])('rejects an incomplete Mandarin reading of %s', (text, heard) =>
   expect(heardMandarin(text, heard, 0.65)).toBe(false)
 );
+test.each([
+  ['已經載入這個字型。', '已经载入这个字形。'],
+  ['我再幫你確認一下，等我一下喔。', '我再帮你确认一下，等我一下哦。'],
+])('accepts a common ASR spelling without dropping the ending in %s', (text, heard) => {
+  expect(heardMandarin(text, heard, 0.65)).toBe(true);
+  expect(heardMandarin(heard, text, 0.65)).toBe(true);
+});
+test.each([
+  ['已經載入這個字型。', '已经载入这个字。'],
+  ['等我一下喔。', '等我一下。'],
+  ['你說喔嗎？', '你說哦嗎？'],
+  ['還有兩個字型。', '还有三个字形。'],
+  ['等我一下喔。接著確認字型。', '接着确认字形。等我一下哦。'],
+])('keeps checking actual words, order and numbers in %s', (text, heard) => {
+  expect(heardMandarin(text, heard, 0.65)).toBe(false);
+});
 test('Mandarin progress skips transcription and recovers from silent audio without sending it to the player', async () => {
   const voice = cfg('zh');
   const text = '我先檢查一下設定。';
@@ -245,22 +262,127 @@ test('rejects repeated silent Mandarin takes even with verification disabled', a
   expect(play).not.toHaveBeenCalled();
   expect(asr).not.toHaveBeenCalled();
 });
-test('automatic Mandarin final starts with the first complete sentence and verifies each take', async () => {
-  const parts = ['我先檢查一下設定。', '接著會重新跑一次測試。'];
+test.each([true, false])('short Mandarin lines stay together (progress %s)', async (progress) => {
+  const text = '我先檢查一下設定。接著會重新跑一次測試。';
   const synth = vi
     .spyOn(workers, 'englishTake')
-    .mockResolvedValue({ pcm: Buffer.alloc(48000 * 6, 7), rate: 48000 });
-  const heard = [...parts];
-  const asr = vi.fn(async () => Response.json({ text: heard.shift() }));
+    .mockResolvedValue({ pcm: Buffer.alloc(48000 * 10, 7), rate: 48000 });
+  const asr = vi.fn(async () => Response.json({ text }));
   vi.stubGlobal('fetch', asr);
   const onLine = vi.fn();
-  await speakJob({ requests: [parts.join('')], harness: 'codex' }, cfg('zh'), {
+  await speakJob({ requests: [text], harness: 'codex', progress }, cfg('zh'), {
     play: vi.fn(),
     onLine,
     log: vi.fn(),
     isAlive: () => true,
   });
-  expect(synth.mock.calls.map((c) => c[1])).toEqual(parts);
+  expect(synth.mock.calls.map((c) => c[1])).toEqual([text]);
+  expect(onLine.mock.calls.flat()).toEqual([text]);
+  expect(asr).toHaveBeenCalledTimes(progress ? 0 : 1);
+});
+
+test.each([
+  { limit: 12, ending: '接著會重新跑一次測試。' },
+  { limit: 35, ending: '接著會重新跑一次剛剛在桌面上找到的問題，看看畫面有沒有跟著改變。' },
+])(
+  'a Mandarin final longer than $limit starts with the first complete sentence and verifies each take',
+  async ({ limit, ending }) => {
+    const parts = ['我先檢查一下設定。', ending];
+    const synth = vi
+      .spyOn(workers, 'englishTake')
+      .mockResolvedValue({ pcm: Buffer.alloc(48000 * 12, 7), rate: 48000 });
+    const heard = [...parts];
+    const asr = vi.fn(async () => Response.json({ text: heard.shift() }));
+    vi.stubGlobal('fetch', asr);
+    const onLine = vi.fn();
+    await speakJob(
+      { requests: [parts.join('')], harness: 'codex' },
+      { ...cfg('zh'), firstChunkChars: limit },
+      {
+        play: vi.fn(),
+        onLine,
+        log: vi.fn(),
+        isAlive: () => true,
+      }
+    );
+    expect(synth.mock.calls.map((c) => c[1])).toEqual(parts);
+    expect(onLine.mock.calls.flat()).toEqual(parts);
+    expect(asr).toHaveBeenCalledTimes(2);
+  }
+);
+
+test('a Mandarin direction failure uses the usual speech failure path', async () => {
+  vi.spyOn(vox, 'mandarinMood').mockImplementation(() => {
+    throw new Error('direction unavailable');
+  });
+  const log = vi.fn();
+  const result = await speakJob({ requests: ['我先檢查看看。'], harness: 'codex' }, cfg('zh'), {
+    play: vi.fn(),
+    isAlive: () => true,
+    log,
+  });
+  expect(result).toBe(false);
+  expect(log).toHaveBeenCalledWith('say: direction unavailable');
+});
+
+test('an omitted Mandarin opener cannot borrow its ending from the next sentence', async () => {
+  const parts = ['這次沒有通過。', '等測試通過之後，我再提交變更。'];
+  const text = parts.join('');
+  expect(heardMandarin(text, parts[1], 0.65)).toBe(false);
+  expect(heardMandarin(text, '这次没有通过，等测试通过之后我再提交变更。', 0.65)).toBe(true);
+  expect(heardMandarin('更新好啦。更新好了就通知你。', '更新好了就通知你。', 0.65)).toBe(false);
+  expect(heardMandarin('更新好啦。更新好了就通知你。', '更新好了，更新好了就通知你。', 0.65)).toBe(
+    true
+  );
+  const synth = vi
+    .spyOn(workers, 'englishTake')
+    .mockResolvedValue({ pcm: Buffer.alloc(48000 * 8, 3), rate: 48000 });
+  const heard = [parts[1], ...parts];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ text: heard.shift() }))
+  );
+  const onLine = vi.fn();
+  await speakJob({ requests: [text], harness: 'codex' }, cfg('zh'), {
+    onLine,
+    play: vi.fn(),
+    log: vi.fn(),
+    isAlive: () => true,
+  });
+  expect(synth.mock.calls.map((c) => c[1])).toEqual([text, ...parts]);
   expect(onLine.mock.calls.flat()).toEqual(parts);
-  expect(asr).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  ['這次沒有通過。', '通過。'],
+  ['這次沒有通過。', '這次通過。'],
+  ['這次不會刪除。', '這次會刪除。'],
+  ['目前尚未成功。', '目前已經成功。'],
+  ['這次已經通過。', '這次沒有通過。'],
+  ['還要檢查圖示。', '圖示。'],
+])('checks individual sentence coverage and polarity for %s', (sentence, clipped) => {
+  const other = '我會再檢查程式然後重新跑測試。';
+  expect(heardMandarin(sentence + other, clipped + other, 0.65)).toBe(false);
+  expect(heardMandarin(other + sentence, other + clipped, 0.65)).toBe(false);
+  expect(heardMandarin(sentence + other, sentence.replace('。', '，') + other, 0.65)).toBe(true);
+});
+
+test('joined Mandarin sentences still allow ASR punctuation and minor omissions', () => {
+  expect(heardMandarin('先看一下結果。這次沒有通過。', '先看下结果，这次没通过。', 0.65)).toBe(
+    true
+  );
+  expect(
+    heardMandarin('我會測試，接著再測試。記得休息喔。', '我会测试，接着再测试，记得休息哦。', 0.65)
+  ).toBe(true);
+  expect(heardMandarin('這裡沒變。接著確認畫面。', '这里有变，接着没确认画面。', 0.65)).toBe(false);
+});
+
+test('matches the final occurrence of a repeated ending within each Mandarin sentence', () => {
+  const line = '剛剛確認過的那一項原本確實已經通過，現在沒通過。';
+  const heard = '刚确认过的那一项原本确实已经通过，现在没通过。';
+  expect(heardMandarin(line, line, 0.65)).toBe(true);
+  expect(heardMandarin(line + '我會再查。', heard + '我会再查。', 0.65)).toBe(true);
+  expect(
+    heardMandarin(line + '我會再查。', heard.replace('没通过', '通过') + '我会再查。', 0.65)
+  ).toBe(false);
 });

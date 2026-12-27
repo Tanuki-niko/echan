@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 import { launch, menuVoiceEnv } from './helpers.js';
 
 test('Mandarin covers both scripts offline and a visible line follows language changes', async () => {
-  const env = menuVoiceEnv();
+  const env = menuVoiceEnv(test.info().outputPath('home'));
   const select = (/** @type {string} */ language) =>
     writeFileSync(path.join(env.ECHAN_HOME, 'config.json'), JSON.stringify({ tts: { language } }));
   select('zh');

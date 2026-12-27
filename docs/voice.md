@@ -64,8 +64,11 @@ at a comma before a connecting word such as "and" or "so".
 Mandarin uses VoxCPM2 with the bundled Sugar and Air references. Traditional and
 Simplified text are both accepted. OpenCC converts Traditional characters
 for synthesis and transcript checks only. The bubble keeps the original script.
-Automatic replies use short local directions for celebration, concern,
-thoughtful progress, surprise and reassurance. Setting `tts.style` to
+Each automatic reply or progress note uses one local direction for all takes
+and retries. Sugar keeps a common voice description across celebration, concern,
+thoughtful progress, surprise and reassurance. A first take within
+`tts.firstChunkChars` (35 by default) stays together. Longer openings can
+still start with the first sentence. Setting `tts.style` to
 `null` keeps the default Sugar delivery. Vox retries near-silent audio
 when verification is enabled. Pronunciation can vary for names and technical
 terms. The checker accepts common spoken forms of Arabic numerals,

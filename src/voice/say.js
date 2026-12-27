@@ -32,6 +32,7 @@ import {
   V5_SCOPED_TAGS,
 } from './speech.js';
 import { checkMandarin } from './mandarin-asr.js';
+import { mandarinMood } from './vox.js';
 import { englishWords, figures } from './english-asr.js';
 import { englishTake, stopEnglish } from './english.js';
 import { pickTags, rulesTag } from './tag.js';
@@ -1053,6 +1054,8 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
   // may carry Irodori-TTS v5 free-form English tags.
   const explicit = Array.isArray(job.tags);
   const direct = config.language === 'en' || config.language === 'zh';
+  /** @type {ReturnType<typeof mandarinMood> | undefined} */
+  let mood;
   const synth = (/** @type {string} */ input, /** @type {number | undefined} */ seed) =>
     direct
       ? englishTake(
@@ -1061,7 +1064,8 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
           job.tags?.[0] === '[囁き]',
           seed,
           isAlive,
-          !explicit
+          !explicit,
+          ...(mood ? /** @type {const} */ ([mood]) : [])
         )
       : synthesize(
           config.port,
@@ -1098,13 +1102,18 @@ export async function speakJob(job, config, { play, onLine, isAlive, log }) {
   const noPackTags = scopedTags(config);
   try {
     if (direct) {
+      // Pick from the whole job before the first-sentence split. Retries reuse this mood.
+      if (config.language === 'zh' && !explicit && style !== null) {
+        mood = mandarinMood(requests.join(' '));
+      }
       // Read the selected language directly, without a Japanese rewrite.
       let directLines = requests;
       if (!explicit && config.firstChunkChars > 0) {
         if (config.language === 'en')
           directLines = firstEnglishSentence(requests, config.firstChunkChars);
-        else {
-          const first = requests[0]?.match(/^(.{5,}?[。！？])(.{6,})$/u);
+        else if (requests[0]?.length > config.firstChunkChars) {
+          // Keep a short Mandarin opening in one performance, avoiding a second pitch reset.
+          const first = requests[0].match(/^(.{5,}?[。！？])(.{6,})$/u);
           if (first) directLines = [first[1], first[2], ...requests.slice(1)];
         }
       }

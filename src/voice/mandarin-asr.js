@@ -44,6 +44,8 @@ function normalize(text) {
   return (
     simplifyMandarin(text)
       .toLowerCase()
+      // Qwen can spell the same spoken word differently.
+      .replaceAll('字型', '字形')
       .replaceAll('两', '二')
       .replaceAll('零下', '负')
       .replace(/百分之百(?![一二三四五六七八九十])/g, '百分之一百')
@@ -75,6 +77,8 @@ const amount =
 /** @param {string} text */
 const figures = (text) => (text.replace(/\s/g, '').match(amount) ?? []).join('|');
 
+const negations = (/** @type {string} */ text) => text.match(/[没不未]/g)?.length ?? 0;
+
 /** @param {string} input @param {string} heard @param {number} minCoverage */
 export function checkMandarin(input, heard, minCoverage) {
   // Check for digits after compatibility folding, before converting them to Han.
@@ -82,8 +86,9 @@ export function checkMandarin(input, heard, minCoverage) {
   heard = heard.normalize('NFKC');
   const expected = normalize(input),
     actual = normalize(heard);
+  const want = clean(expected);
   const got = clean(actual);
-  if (!got || got.length < clean(expected).length * minCoverage) return false;
+  if (!got || got.length < want.length * minCoverage) return false;
   // Count an unambiguous Han quantity even without Arabic digits, but
   // do not treat a conversational filler like 一下 as a reported count.
   const quantity =
@@ -93,17 +98,45 @@ export function checkMandarin(input, heard, minCoverage) {
     figures(expected) !== figures(actual)
   )
     return false;
+  const sentences = expected
+    .split(/[。！？!?]|\.(?=\s|$)/u)
+    .map(clean)
+    .filter(Boolean);
   let offset = 0;
-  for (const sentence of expected.split(/[。！？!?]|\.(?=\s|$)/u)) {
-    const end = clean(sentence).match(/(?:\p{Script=Han}{1,2}|[a-z]+)$/u)?.[0];
+  for (const sentence of sentences) {
+    const end = sentence.match(/(?:\p{Script=Han}{1,2}|[a-z]+)$/u)?.[0];
     if (!end) continue;
-    let pos = got.indexOf(end, offset);
-    if (end.endsWith('了') || end.endsWith('啦')) {
-      const alt = got.indexOf(end.slice(0, -1) + (end.endsWith('了') ? '啦' : '了'), offset);
-      if (alt !== -1 && (pos === -1 || alt < pos)) pos = alt;
+    // Accept common ASR substitutions only on the last character of an ending.
+    const particle = /** @type {Record<string,string>} */ ({
+      了: '啦',
+      啦: '了',
+      喔: '哦',
+      哦: '喔',
+    })[end.slice(-1)];
+    const alt = particle ? end.slice(0, -1) + particle : '';
+    // ASR can merge punctuation. Count repeated endings as well as checking their order:
+    // a later "等测试通过之后" cannot stand in for a dropped "这次没有通过。".
+    const count = (/** @type {string} */ text) =>
+      text.split(end).length - 1 + (alt ? text.split(alt).length - 1 : 0);
+    if (sentences.length > 1 && count(want) > count(got)) return false;
+
+    // Match the last occurrence within this sentence ("原本通过，现在没通过").
+    // Punctuation may be missing in the transcript, so do not split it on stops.
+    let cursor = offset;
+    for (let left = count(sentence); left > 0; left--) {
+      let pos = got.indexOf(end, cursor);
+      if (alt) {
+        const other = got.indexOf(alt, cursor);
+        if (other !== -1 && (pos === -1 || other < pos)) pos = other;
+      }
+      if (pos < 0) return false;
+      cursor = pos + end.length;
     }
-    if (pos < 0) return false;
-    offset = pos + end.length;
+    // Each span must stand on its own. Length alone misses a dropped negative,
+    // e.g. 不会删除 becoming 会删除.
+    if (cursor - offset < sentence.length * minCoverage) return false;
+    if (negations(sentence) !== negations(got.slice(offset, cursor))) return false;
+    offset = cursor;
   }
   return true;
 }

@@ -555,6 +555,7 @@ test('a prompt honors the new idle timeout when progress was turned off', async 
 test.each([
   '測試並沒有都通過。',
   '這次有 0 項測試成功了。',
+  '這次有 ０ 項測試成功了。',
   '這次有零個測試成功了。',
   '我會確認所有測試是否都通過。',
   '要看看能否全部通過。',
@@ -573,6 +574,8 @@ test.each([
 test.each([
   ['好消息！測試都通過了。', '开心'],
   ['這次有 10 項測試都通過了。', '开心'],
+  ['這次有 １０ 項測試都通過了。', '开心'],
+  ['這次有 10,000 項測試都通過了。', '开心'],
   ['測試都通過了。', '开心'],
   ['我先檢查設定。', '思考'],
   ['謝謝你，辛苦了。', '安慰'],
@@ -672,4 +675,84 @@ test.each([
   ['編號 00123，範圍 1-5。', '编号 00123，范围 1-5。'],
 ])('gives Vox unambiguous numbers for %s', (text, spoken) => {
   expect(JSON.parse(voxInput(text, false, undefined, true)).input).toContain(spoken);
+});
+
+test.each([true, false])(
+  'one Sugar direction follows the entire Mandarin job (progress %s)',
+  async (progress) => {
+    const voice = loadConfig('stub', {
+      read: () => JSON.stringify({ tts: { language: 'zh', asr: false, gapMs: 0, fadeMs: 0 } }),
+    });
+    const { child } = stub();
+    /** @type {string[]} */
+    const inputs = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url, init) => {
+        inputs.push(JSON.parse(init.body).input);
+        return new Response(wavFile(Buffer.alloc(48000 * 12, 2), 48000));
+      })
+    );
+    const onLine = vi.fn();
+    const speak = (/** @type {string[]} */ requests, config = voice) =>
+      speakJob({ requests, harness: 'codex', progress }, config, {
+        isAlive: () => true,
+        play: vi.fn(),
+        log: vi.fn(),
+        onLine,
+      });
+    const parts = [
+      '好消息，所有測試都通過了。',
+      '接著我會把剛才的結果整理好，再一項一項確認畫面。',
+      '這裡還有幾個細節。',
+    ];
+    const started = speak([parts[0] + parts[1], parts[2]]);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    child.stderr.write('listening on http://localhost:58818\n');
+    await started;
+    expect(onLine.mock.calls.flat()).toEqual(parts);
+    const cue = (/** @type {string} */ line) => line.split(')')[0];
+    expect(cue(inputs[0])).toContain('开心');
+    expect(inputs.map(cue)).toEqual(Array(3).fill(cue(inputs[0])));
+    await speak(['全部通過了。', '但有一項還沒測試。']);
+    expect(cue(inputs[3])).not.toContain('开心');
+    expect(cue(inputs[4])).toBe(cue(inputs[3]));
+    await speak(['抱歉，測試失敗了。']);
+    expect(cue(inputs[5])).toContain('担心');
+    await speak(['測試都通過了。'], { ...voice, style: null });
+    expect(inputs[6]).toBe(JSON.parse(voxInput('測試都通過了。', false, undefined)).input);
+    await speak(['總共執行了 10', '0項測試成功了。']);
+    expect(cue(inputs[7])).not.toContain('开心');
+    expect(cue(inputs[8])).toBe(cue(inputs[7]));
+  }
+);
+
+test('Mandarin split retries keep the job direction and original bubble text', async () => {
+  const voice = loadConfig('stub', {
+    read: () => JSON.stringify({ tts: { language: 'zh', gapMs: 0, fadeMs: 0 } }),
+  });
+  const { child } = stub();
+  /** @type {string[]} */
+  const inputs = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url, init) => {
+      inputs.push(JSON.parse(init.body).input);
+      return new Response(wavFile(Buffer.alloc(inputs.length === 1 ? 4800 : 48000 * 6, 3), 48000));
+    })
+  );
+  const parts = ['謝謝你，辛苦了。', '今天也一起看星星吧。'];
+  const onLine = vi.fn();
+  const done = speakJob({ requests: [parts.join('')], harness: 'codex', progress: true }, voice, {
+    isAlive: () => true,
+    play: vi.fn(),
+    log: vi.fn(),
+    onLine,
+  });
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+  child.stderr.write('listening on http://localhost:58818\n');
+  await done;
+  expect(inputs).toHaveLength(3);
+  expect(inputs.every((text) => text.includes('安慰'))).toBe(true);
+  expect(onLine.mock.calls.flat()).toEqual(parts);
 });

@@ -310,16 +310,17 @@ export function stopEnglish() {
  * @param {string} text @param {boolean} whisper @param {number|undefined} seed
  * @param {()=>boolean} alive
  * @param {boolean} [automatic] Automatic speech can use local tone and faster decoding.
+ * @param {ReturnType<typeof import('./vox.js').mandarinMood>} [mood] Shared by all Mandarin takes of this job.
  * @returns {Promise<Take>}
  */
-export async function englishTake(config, text, whisper, seed, alive, automatic = false) {
+export async function englishTake(config, text, whisper, seed, alive, automatic = false, mood) {
   if (!alive()) throw Error('cancelled');
   // Both local voices can pronounce full-width digits as unrelated
   // symbols. Fold numeric glyphs only, leaving the displayed line intact.
   text = text.replace(/[０-９％＋－．℃℉]|(?<=°)[ＣＦ]/gu, (ch) => ch.normalize('NFKC'));
   const mandarin = config.language === 'zh';
   const autoStyle = automatic && config.style !== null;
-  const input = mandarin ? voxInput(text, whisper, seed, autoStyle) : null;
+  const input = mandarin ? voxInput(text, whisper, seed, autoStyle, mood) : null;
   const command = mandarin ? voxCommand() : workerCommand(config.speech, whisper);
   const ticket = ++generation;
   const kitten = !mandarin && !whisper;
@@ -367,6 +368,6 @@ export async function englishTake(config, text, whisper, seed, alive, automatic 
     // Failure came from the discarded line. Retry only if this request
     // was never sent and has not itself been stopped or replaced.
     if (!active.draining || ticket !== generation || !alive()) throw error;
-    return englishTake(config, text, whisper, seed, alive, automatic);
+    return englishTake(config, text, whisper, seed, alive, automatic, mood);
   }
 }
