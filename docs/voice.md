@@ -103,10 +103,23 @@ and names such as Tailscale. The bubble keeps the original spelling.
 
 On the tested CUDA stack (KittenML 0.9.9, PyTorch 2.11.0, Transformers
 5.27.1), automatic first takes can replay the decoder with CUDA graphs.
-The static cache can change individual samples even with the same seed.
+The worker reuses a single CUDA stream and graph memory pool across sequential
+requests. Each generation captures its own graph to keep the decoder cache
+separate. After returning each take, the CUDA worker releases unused cached
+blocks when reserved memory exceeds live allocations by more than 1 GiB.
+The model weights stay resident while the worker is warm. The static cache
+can change individual samples even with the same seed.
 Set `ECHAN_KITTEN_CUDA_GRAPH=0` before starting the daemon to opt out.
 Other versions, manual lines and retries use the ordinary Kitten decoder.
 A failed capture or invalid output also falls back to that decoder. This does not affect Japanese, Mandarin or Drama whispers.
+
+To check GPU memory after setup, set `ECHAN_KITTEN_TEST_CACHE` to the local
+Kitten model cache and run `python -I -B test/voice/kitten_test.py` in the
+Kitten environment. The optional CUDA test runs offline on the versions
+above and checks reserved memory across 20 identical generations.
+It limits the test process's PyTorch allocator to 6 GiB and skips when
+there is insufficient headroom for a 2 GiB safety margin or when CUDA
+graphs are disabled.
 
 #### Setup
 

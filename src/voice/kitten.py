@@ -34,7 +34,15 @@ def prepare(cache):
     hf_hub_download(repo_id=CHATTERBOX_REPO, filename=S3GEN_WEIGHTS, cache_dir=cache)
 
 
-def graph_decoder(torch, forward):
+class DecodeWorkspace:
+    """One serial worker owns one CUDA stream and one graph memory pool."""
+
+    def __init__(self):
+        self.stream = None
+        self.pool_owner = None
+
+
+def graph_decoder(torch, forward, workspace):
     """Capture only repeated single-token passes, never the prompt or sampler."""
     graph = None
     steps = 0
@@ -54,11 +62,15 @@ def graph_decoder(torch, forward):
                          position_ids=kw["position_ids"].clone(),
                          attention_mask={"full_attention": mask.clone()})
             graph = torch.cuda.CUDAGraph()
-            graph.capture_begin()
+            # Keep the last graph alive until capture_end. A pool ID alone
+            # does not keep PyTorch's allocator pool alive between captures.
+            owner = workspace.pool_owner
+            graph.capture_begin(pool=owner.pool() if owner is not None else None)
             try:
                 output = forward(**fixed)
             finally:
                 graph.capture_end()
+            workspace.pool_owner = graph
         else:
             fixed["inputs_embeds"].copy_(kw["inputs_embeds"])
             fixed["position_ids"].copy_(kw["position_ids"])
@@ -70,16 +82,20 @@ def graph_decoder(torch, forward):
 
 
 @contextlib.contextmanager
-def fast_decode(torch, lm):
+def fast_decode(torch, lm, workspace):
     # The cache and all its addresses live for a single generate() call.
     # Keep the Kitten speaker hook, prefill, sampling and vocoder intact.
     decoder = lm.model
     config = lm.generation_config
     cache, compile_off = config.cache_implementation, config.disable_compile
     previous = torch.cuda.current_stream()
-    stream = torch.cuda.Stream()
+    # Cached allocations are stream-specific. Reuse the stream, but
+    # capture a fresh graph for each generation's distinct cache addresses.
+    if workspace.stream is None:
+        workspace.stream = torch.cuda.Stream()
+    stream = workspace.stream
     stream.wait_stream(previous)
-    decoder.forward = graph_decoder(torch, decoder.forward)
+    decoder.forward = graph_decoder(torch, decoder.forward, workspace)
     try:
         with torch.cuda.stream(stream):
             config.cache_implementation = "static"
@@ -103,7 +119,8 @@ def accelerator(model, torch):
             and torch.__version__.split("+")[0] == "2.11.0"
             and model.model.config.model_type == "qwen3"
             and "forward" not in vars(model.model.model)):
-        return lambda: fast_decode(torch, model.model)
+        workspace = DecodeWorkspace()
+        return lambda: fast_decode(torch, model.model, workspace)
     return None
 
 
@@ -140,6 +157,15 @@ def synthesizer(model, accelerate):
     return synth
 
 
+def trim_cuda_cache(torch, device):
+    # Longer utterances and retries can leave a series of increasingly
+    # large, unused blocks. Keep normal warm buffers and trim only excess.
+    if str(device).startswith("cuda"):
+        unused = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        if unused > 1024**3:
+            torch.cuda.empty_cache()
+
+
 def main():
     cache = str(Path(sys.argv[1]))
     if "--prepare" in sys.argv[2:]:
@@ -156,6 +182,7 @@ def main():
             # Compute only the bundled speaker conditioning during warmup.
             model._speaker(None, str(REFERENCE), TRANSCRIPT)
         synth = synthesizer(model, accelerate)
+        del accelerate  # The synthesizer can release its workspace on fallback.
         send("ready", protocol=4, model={"sample_rate": model.sample_rate})
         for line in sys.stdin.buffer:
             job = json.loads(line)
@@ -163,6 +190,7 @@ def main():
             pcm = np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2")
             send("chunk", id=job["id"], pcm=base64.b64encode(pcm).decode("ascii"))
             send("end", id=job["id"], samples=pcm.size, stop="complete")
+            trim_cuda_cache(torch, model.device)
 
 
 if __name__ == "__main__":
