@@ -1,3 +1,43 @@
+# echan · fork pt-br
+
+> **Fork de [shino369/echan](https://github.com/shino369/echan) com a E-chan falando português do Brasil.**
+> Todo o resto é o echan original: o README dele continua logo abaixo.
+
+## O que este fork muda
+
+- **Voz em português:** um motor novo, `qwen`, usa o Qwen3-TTS (voz `vivian`) para ela falar português
+  de verdade. A semente fica fixa para a entonação não mudar de frase para frase, e cada frase tem um
+  tempo máximo para não virar minutos de respiração. Roda na placa de vídeo (`"device": "Vulkan0"`).
+- **Balão em português ou inglês** (`tts.textLanguage`: `pt` ou `en`), também com a voz japonesa:
+  nesse caso ela fala em japonês e o balão mostra a tradução de cada frase enquanto ela fala.
+- **Nome do projeto no balão**, como `【divebound】`, para saber de qual sessão veio a fala.
+- **`echan say --show "<texto>"`:** fala uma frase e mostra outro texto no balão.
+- **Linux:** os cliques no avatar funcionam (no Linux o Electron não repassa o mouse em janelas
+  "atravessáveis").
+- **Aviso de liberar comando em português:** "Tio, tô esperando você liberar um comando!"
+
+### Ligar a voz em português
+
+Em `~/.config/echan/config.json`:
+
+```json
+{
+  "tts": {
+    "textLanguage": "pt",
+    "model": "qwen3-tts-1.7b",
+    "device": "Vulkan0",
+    "verifyTakes": false,
+    "asr": null
+  }
+}
+```
+
+Opcional, em `tts.qwen`: `voice` (`vivian`, `serena`, `ono_anna`…), `instructions` (descrição da voz),
+`seed` (muda o "jeito" fixo dela falar) e `minCharsPerSecond` (o limite de duração por frase).
+Para voltar à voz japonesa com legenda em português, use `"model": "irodori-tts-v5-pdd4"`.
+
+---
+
 # echan
 
 **English** · [日本語](README.ja.md) · [繁體中文](README.zh-TW.md)
