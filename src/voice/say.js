@@ -815,13 +815,18 @@ export function formatIrodoriInput(
 export function speechRequestBody(voice, input, config, seed, options) {
   if (/** @type {any} */ (config)?.engine === 'qwen') {
     const qwen = /** @type {any} */ (config).qwen ?? {};
+    const text = input.replace(/^(\s*\[[^\]\n]*\])+\s*/u, '');
+    // A fixed seed keeps her intonation the same from line to line, and a length cap stops a
+    // take that never ends (Qwen3-TTS can run on for minutes of breathing on a short line).
+    const fixedSeed = typeof qwen.seed === 'number' ? qwen.seed : undefined;
     return {
-      input: input.replace(/^(\s*\[[^\]\n]*\])+\s*/u, ''),
+      input: text,
       voice: qwen.voice ?? 'vivian',
       ...(qwen.language && { language: qwen.language }),
       ...(qwen.instructions && { instructions: qwen.instructions }),
       response_format: 'pcm',
-      ...(seed === undefined ? {} : { seed }),
+      max_seconds: Math.round((text.length / (qwen.minCharsPerSecond ?? 7) + 2) * 10) / 10,
+      ...(seed === undefined ? (fixedSeed === undefined ? {} : { seed: fixedSeed }) : { seed }),
     };
   }
   const isIrodori = config?.engine === 'irodori';

@@ -351,7 +351,9 @@ export const QWEN_DEFAULTS = {
   voice: 'vivian',
   language: 'pt',
   instructions:
-    'Fale como uma garota de anime fofa e travessa, voz aguda e doce, animada e provocadora.',
+    'Voz de menina jovem, doce e alegre, falando de forma natural e fluida, num ritmo constante, sem pausas longas.',
+  seed: 42,
+  minCharsPerSecond: 7,
 };
 
 /** @typedef {Omit<typeof DEFAULTS, 'engine'> & { engine: 'drama' | 'irodori' }} VoiceConfig */
