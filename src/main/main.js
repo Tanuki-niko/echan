@@ -246,16 +246,18 @@ async function answer(kind, payload) {
 /** Only the avatar window may talk to main. @param {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} event */
 const fromAvatar = (event) => win !== null && event.sender === win.webContents;
 
-/** The last visible window area sent to the renderer, so moves only send it when it changes. */
+/** @type {import('../voice/config.js').VoiceLanguage} */
+let bubbleLanguage = 'ja';
+/** The last bubble layout sent to the renderer. Moving on the same screen rarely changes it. */
 let sentBubbleArea = '';
 function sendBubbleArea() {
   if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
   const bounds = win.getBounds();
   const area = visibleArea(bounds, screen.getDisplayMatching(bounds).workArea);
-  const key = `${area.x},${area.y},${area.width},${area.height}`;
+  const key = `${area.x},${area.y},${area.width},${area.height},${bubbleLanguage}`;
   if (key === sentBubbleArea) return;
   sentBubbleArea = key;
-  win.webContents.send('bubble:area', area);
+  win.webContents.send('bubble:area', { ...area, language: bubbleLanguage });
 }
 
 ipcMain.on('avatar:reply', (event, msg) => {
@@ -852,13 +854,23 @@ async function switchModelFromMenu(name) {
   }
 }
 
+// A tray popup also rereads the config if the file watcher missed a CLI change.
+function readMenuConfig() {
+  const config = loadConfig(settingsPath(), { voiceDir: VOICE_DIR });
+  if (bubbleLanguage !== config.language) {
+    bubbleLanguage = config.language;
+    sendBubbleArea();
+  }
+  return config;
+}
+
 /**
  * Voice choices for the menu from the current config, cached model catalog, and the voice folders
  * as they are now (so a voice copied into models/voices shows without a restart).
  */
 function currentVoices() {
   try {
-    const config = loadConfig(settingsPath(), { voiceDir: VOICE_DIR });
+    const config = readMenuConfig();
     voiceMenu = {
       language: config.language,
       ...voiceChoices({
@@ -878,7 +890,7 @@ function currentVoices() {
 /** Rereads the voice config and which models are on this machine, then rebuilds the menu. */
 async function refreshVoices() {
   try {
-    const config = loadConfig(settingsPath(), { voiceDir: VOICE_DIR });
+    const config = readMenuConfig();
     if (config.language === 'ja') voiceCatalog = await queryVoiceCatalog(config.speech);
   } catch (error) {
     console.error('voice menu:', /** @type {Error} */ (error).message);

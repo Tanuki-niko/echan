@@ -224,6 +224,10 @@ test('menu follows external language changes and legacy English settings without
   for (const settings of [{ english: true }, { language: 'zh' }]) {
     setSwitches(switches, settings);
     await expect.poll(voiceMenus).toEqual(settings.english ? fixedMenus.en : fixedMenus.zh);
+    await expect(ctx.page.locator('#bubble')).toHaveAttribute(
+      'lang',
+      settings.english ? 'en' : 'zh-TW'
+    );
   }
   setSwitches(switches);
 });
@@ -295,6 +299,10 @@ test('tray language selection persists and the daemon displays Traditional Manda
       .poll(() => JSON.parse(readFileSync(path.join(ctx.home, 'config.json'), 'utf8')).tts.language)
       .toBe(code);
     await expect.poll(async () => (await languages())[Number(index)][1]).toBe(true);
+    await expect(ctx.page.locator('#bubble')).toHaveAttribute(
+      'lang',
+      code === 'zh' ? 'zh-TW' : String(code)
+    );
     await expect
       .poll(() =>
         ctx.app.evaluate(
