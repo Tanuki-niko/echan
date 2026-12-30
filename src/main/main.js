@@ -1,8 +1,8 @@
 // Electron main process: the transparent, always-on-top avatar window, its tray menu, mouse and
 // drag handling, cursor gaze, persistence, and the control server that forwards commands to the
 // renderer (where the mixer runs).
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, watch } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, watch } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -377,13 +377,85 @@ ipcMain.on('avatar:define', (event, cue) => {
 // ---- mouse, drag, scale ----
 
 let over = false;
+// pt-br patch: on Wayland a window that ignores the mouse hears nothing, and apps cannot read the
+// global cursor. The mango compositor tells it (`mmsg get cursorpos`), so main polls it, turns it
+// into a point inside her window, and the renderer checks the canvas alpha there as usual.
+let mangoPointer = false;
+/** mmsg needs MANGO_INSTANCE_SIGNATURE (the compositor's socket); a daemon started outside the
+ * session may not pass it on, so fall back to the newest mango-*.sock in the runtime dir. */
+function mangoEnv() {
+  if (process.env.MANGO_INSTANCE_SIGNATURE) return process.env;
+  const dir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
+  try {
+    const socks = readdirSync(dir)
+      .filter((f) => /^mango-\d+\.sock$/.test(f))
+      .map((f) => path.join(dir, f))
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+    if (socks[0]) return { ...process.env, MANGO_INSTANCE_SIGNATURE: socks[0] };
+  } catch {
+    // no runtime dir: mmsg fails and she keeps taking every click
+  }
+  return process.env;
+}
+const MANGO_ENV = process.platform === 'linux' ? mangoEnv() : process.env;
+function mmsg(/** @type {string[]} */ args) {
+  return new Promise((resolve) => {
+    execFile(
+      '/usr/bin/env',
+      ['mmsg', ...args],
+      { timeout: 1000, env: { PATH: '/usr/local/bin:/usr/bin:/bin', ...MANGO_ENV } },
+      (error, stdout) => {
+        try {
+          resolve(error ? null : JSON.parse(stdout));
+        } catch {
+          resolve(null);
+        }
+      }
+    );
+  });
+}
+function watchCursorMango() {
+  /** @type {{ x: number, y: number, width: number, height: number } | null} */
+  let box = null;
+  let lastInside = false;
+  let busy = false;
+  const refreshBox = async () => {
+    const all = /** @type {any} */ (await mmsg(['get', 'all-clients']));
+    const me = all?.clients?.find((/** @type {any} */ c) => c.pid === process.pid);
+    box = me ? { x: me.x, y: me.y, width: me.width, height: me.height } : null;
+  };
+  // The window may not be mapped yet: look for it every second, and start once mango knows it.
+  let started = false;
+  const tick = async () => {
+    await refreshBox();
+    if (!box || started) return;
+    started = true;
+    mangoPointer = true;
+    updateMouse();
+    setInterval(async () => {
+      if (busy || !win || !box) return;
+      busy = true;
+      const p = /** @type {any} */ (await mmsg(['get', 'cursorpos']));
+      busy = false;
+      if (!p || !win || !box) return;
+      const x = p.x - box.x;
+      const y = p.y - box.y;
+      const inside = x >= 0 && y >= 0 && x < box.width && y < box.height;
+      if (inside || lastInside) win.webContents.send('pointer:at', inside ? [x, y] : null);
+      lastInside = inside;
+    }, 50).unref();
+  };
+  void tick();
+  setInterval(() => void tick(), 1000).unref();
+}
 /** @type {NodeJS.Timeout | undefined} */
 let dragTimer;
 function updateMouse() {
   // pt-br patch: Linux has no forwarded mouse moves, so a window that ignores the mouse never
   // learns the cursor is over her. There she takes clicks unless "Always click through" is on.
   if (process.platform === 'linux') {
-    win?.setIgnoreMouseEvents(store.clickThrough);
+    // With mango's cursor feed (see watchCursorMango) she takes clicks only over her drawing.
+    win?.setIgnoreMouseEvents(store.clickThrough || (mangoPointer && !over));
     return;
   }
   win?.setIgnoreMouseEvents(store.clickThrough || !over, { forward: true });
@@ -1200,6 +1272,8 @@ async function start() {
   }
   buildMenu();
   refreshVoices();
+
+  if (process.platform === 'linux') watchCursorMango();
 
   // Cursor gaze: where the mouse is relative to her face, anywhere on the screen.
   /** @type {[number, number]} */

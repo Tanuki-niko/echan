@@ -13,7 +13,8 @@
 - **Nome do projeto no balão**, como `【e-chan project】`, para saber de qual sessão veio a fala.
 - **`echan say --show "<texto>"`:** fala uma frase e mostra outro texto no balão.
 - **Linux:** os cliques no avatar funcionam (no Linux o Electron não repassa o mouse em janelas
-  "atravessáveis").
+  "atravessáveis"). No compositor **mango**, o echan pergunta a posição do cursor (`mmsg get cursorpos`)
+  e só aceita clique em cima do desenho dela: o espaço transparente em volta deixa o clique passar.
 - **Aviso de liberar comando em português:** "Tio, tô esperando você liberar um comando!"
 
 ### Ligar a voz em português

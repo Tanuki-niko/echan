@@ -71,6 +71,10 @@ export function attachPointer({ player, host, run, hasCue }) {
   document.addEventListener('mouseleave', () => {
     pointer = null;
   });
+  // Linux/mango: main feeds the cursor while the window ignores the mouse (no pointermove then).
+  host.onPointerAt?.((/** @type {[number, number] | null} */ point) => {
+    pointer = point;
+  });
   window.addEventListener('blur', cancelDrag);
   window.addEventListener('pointercancel', cancelDrag);
   window.addEventListener('pointerdown', (e) => {

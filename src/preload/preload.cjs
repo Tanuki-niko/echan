@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld('echanHost', {
   onCursor: (callback) => {
     ipcRenderer.on('cursor', (_event, gaze) => callback(gaze));
   },
+  /** @param {(point: [number, number] | null) => void} callback */
+  onPointerAt: (callback) => {
+    ipcRenderer.on('pointer:at', (_event, point) => callback(point));
+  },
   /** @param {(msg: unknown) => void} callback */
   onAudio: (callback) => {
     ipcRenderer.on('audio', (_event, msg) => callback(msg));
