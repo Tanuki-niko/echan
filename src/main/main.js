@@ -1,7 +1,8 @@
 // Electron main process: the transparent, always-on-top avatar window, its tray menu, mouse and
 // drag handling, cursor gaze, persistence, and the control server that forwards commands to the
 // renderer (where the mixer runs).
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, watch } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -398,20 +399,29 @@ function mangoEnv() {
   return process.env;
 }
 const MANGO_ENV = process.platform === 'linux' ? mangoEnv() : process.env;
+/** One mango IPC request over its socket (what `mmsg get …` does), without starting a process:
+ * spawning from Electron 20 times a second cost most of a CPU core. */
 function mmsg(/** @type {string[]} */ args) {
+  const socketPath = MANGO_ENV.MANGO_INSTANCE_SIGNATURE;
   return new Promise((resolve) => {
-    execFile(
-      '/usr/bin/env',
-      ['mmsg', ...args],
-      { timeout: 1000, env: { PATH: '/usr/local/bin:/usr/bin:/bin', ...MANGO_ENV } },
-      (error, stdout) => {
-        try {
-          resolve(error ? null : JSON.parse(stdout));
-        } catch {
-          resolve(null);
-        }
+    if (!socketPath) return resolve(null);
+    let data = '';
+    const sock = net.createConnection(socketPath);
+    const done = (/** @type {unknown} */ value) => {
+      sock.destroy();
+      resolve(value);
+    };
+    sock.setTimeout(1000, () => done(null));
+    sock.on('error', () => done(null));
+    sock.on('connect', () => sock.write(`${args.join(' ')}\n`));
+    sock.on('data', (chunk) => (data += chunk));
+    sock.on('end', () => {
+      try {
+        done(JSON.parse(data));
+      } catch {
+        done(null);
       }
-    );
+    });
   });
 }
 function watchCursorMango() {
@@ -427,6 +437,7 @@ function watchCursorMango() {
   // The window may not be mapped yet: look for it every second, and start once mango knows it.
   let started = false;
   const tick = async () => {
+    if (process.env.ECHAN_MANGO_POINTER === '0') return;
     await refreshBox();
     if (!box || started) return;
     started = true;
